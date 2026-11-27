@@ -2137,6 +2137,7 @@ const testPluginSdkApp = {
   UrlLink: TestUrlLink,
   experimental_NewThreadComposer: TestNewThreadComposer,
   experimental_FollowUpComposer: TestFollowUpComposer,
+  experimental_MessageComposer: () => null,
   experimental_VoiceInputTextarea: TestVoiceInputTextarea,
   experimental_ComposerRoot: TestComposerRoot,
   experimental_VoiceInputButton: TestVoiceInputButton,
