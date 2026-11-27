@@ -6,6 +6,7 @@ import type {
   FollowUpComposerProps,
   NewThreadComposerProps,
 } from "@get-bb/plugin-sdk";
+import type { ExperimentalMessageComposerProps } from "@get-bb/plugin-sdk/app";
 import type { ImageLightbox } from "@/components/ui/image-lightbox";
 import type { VoiceInputTextarea } from "@/components/promptbox/VoiceInputTextarea";
 import { sdkMember } from "./sdk-member";
@@ -50,6 +51,15 @@ export const LazyPluginFollowUpComposer = sdkMember<FollowUpComposerProps>({
     ),
 });
 
+export const LazyPluginMessageComposer =
+  sdkMember<ExperimentalMessageComposerProps>({
+    id: "plugin-sdk-message-composer",
+    load: () =>
+      import("./PluginMessageComposer").then(
+        (module) => module.PluginMessageComposer,
+      ),
+  });
+
 export const LazyVoiceInputTextarea = sdkMember<
   ComponentProps<typeof VoiceInputTextarea>
 >({
@@ -78,6 +88,7 @@ export function preloadPluginSdkMembers(): void {
     LazyPluginPermissionModePicker,
     LazyPluginBranchPicker,
     LazyPluginFollowUpComposer,
+    LazyPluginMessageComposer,
     LazyVoiceInputTextarea,
     LazyImageLightbox,
   ]) {
