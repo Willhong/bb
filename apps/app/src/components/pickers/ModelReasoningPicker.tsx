@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type KeyboardEventHandler,
+  type ReactNode,
 } from "react";
 import type { SystemExecutionOptionsModelLoadError } from "@bb/server-contract";
 import type { ExecutionOptionsRouting } from "@/hooks/thread-creation-options/selection-state";
@@ -216,6 +217,7 @@ interface ModelReasoningPickerProps {
   align?: "start" | "center" | "end";
   disabled?: boolean;
   catalogNotice?: string;
+  catalogFooter?: ReactNode;
   handoff?: ModelReasoningPickerHandoff;
   mixed?: boolean;
 }
@@ -254,6 +256,7 @@ export function ModelReasoningPicker({
   align = "start",
   disabled,
   catalogNotice,
+  catalogFooter,
   handoff,
   mixed = false,
 }: ModelReasoningPickerProps) {
@@ -1354,6 +1357,11 @@ export function ModelReasoningPicker({
               : null
           }
         />
+        {catalogFooter ? (
+          <div className="max-h-48 shrink-0 overflow-y-auto border-t border-border px-3 py-2">
+            {catalogFooter}
+          </div>
+        ) : null}
         {catalogNotice ? (
           <p className="shrink-0 border-t border-border px-3 py-2 text-xs text-muted-foreground">
             {catalogNotice}
