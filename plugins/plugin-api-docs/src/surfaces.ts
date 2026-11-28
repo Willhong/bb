@@ -2023,6 +2023,7 @@ export const SURFACE_GROUPS: SurfaceGroup[] = [
           "FollowUpRequest",
           "experimental_MessageComposer",
           "ExperimentalMessageComposerProps",
+          "ExperimentalMessageComposerProps.experimental_catalogFooter",
           "ExperimentalMessageComposerSelection",
           "ExperimentalMessageComposerModel",
           "experimental_VoiceInputTextarea",
