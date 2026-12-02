@@ -1,0 +1,123 @@
+import { createHash } from "node:crypto";
+import { listLatestClosedSessionsForHosts } from "@bb/db";
+import type {
+  SidebarBootstrapQuery,
+  SidebarBootstrapResponse,
+} from "@bb/server-contract";
+import { HOST_RECONNECT_GRACE_MS } from "../constants.js";
+import { isHostDisconnectHidden } from "../services/hosts/host-disconnect-display.js";
+import type { AppDeps } from "../types.js";
+
+interface CachedSidebarBootstrap {
+  checkedAt: number;
+  expiresAt: number;
+  hostSessions: ReadonlyMap<string, string | null>;
+  providerRevision: number;
+  databaseRevision: string;
+  json: string;
+  etag: string;
+}
+
+export function createSidebarBootstrapCache(
+  deps: Pick<AppDeps, "db" | "hub" | "providerRegistry">,
+  build: (now: number, query: SidebarBootstrapQuery) => SidebarBootstrapResponse,
+) {
+  const sqlite = deps.db.$client;
+  const databaseRevision = sqlite
+    .prepare<[], string>(
+      "SELECT total_changes() || ':' || data_version || ':' || (SELECT schema_version FROM pragma_schema_version) FROM pragma_data_version",
+    )
+    .pluck();
+  const readSnapshot = sqlite.transaction(
+    (now: number, query: SidebarBootstrapQuery) => {
+    const response = build(now, query);
+    const hostSessions = new Map<string, string | null>();
+    for (const project of [response.personalProject, ...response.projects]) {
+      for (const thread of project.threads) {
+        const hostId = thread.environmentHostId;
+        if (
+          thread.status === "active" &&
+          hostId !== null &&
+          !hostSessions.has(hostId)
+        ) {
+          hostSessions.set(hostId, deps.hub.getDaemonSessionIdForHost(hostId));
+        }
+      }
+    }
+
+    let expiresAt = Infinity;
+    for (const session of listLatestClosedSessionsForHosts(deps.db, {
+      hostIds: [...hostSessions.keys()],
+    })) {
+      if (session.closedAt !== null && isHostDisconnectHidden(session, now)) {
+        expiresAt = Math.min(
+          expiresAt,
+          session.closedAt + HOST_RECONNECT_GRACE_MS,
+        );
+      }
+    }
+    return { response, hostSessions, expiresAt };
+    },
+  );
+
+  const cachedByQuery = new Map<string, CachedSidebarBootstrap>();
+  return (query: SidebarBootstrapQuery) => {
+    const key = `${query.view ?? ""}|${query.attention ?? ""}|${query.limit ?? ""}`;
+    const cached = cachedByQuery.get(key);
+    const now = Date.now();
+    const revision = databaseRevision.get();
+    const providerRevision = deps.providerRegistry.getRegistrationRevision();
+    const inTransaction = sqlite.inTransaction;
+
+    if (
+      !inTransaction &&
+      cached !== undefined &&
+      cached.databaseRevision === revision &&
+      cached.providerRevision === providerRevision &&
+      cached.checkedAt <= now &&
+      now < cached.expiresAt &&
+      [...cached.hostSessions].every(
+        ([hostId, sessionId]) =>
+          deps.hub.getDaemonSessionIdForHost(hostId) === sessionId,
+      )
+    ) {
+      return cached;
+    }
+
+    const { response, hostSessions, expiresAt } = readSnapshot(now, query);
+    const json = JSON.stringify(response);
+    const etag = `W/"${createHash("sha256").update(json).digest("hex")}"`;
+    if (!inTransaction && revision !== undefined) {
+      if (!cachedByQuery.has(key) && cachedByQuery.size >= 8) {
+        cachedByQuery.clear();
+      }
+      cachedByQuery.set(key, {
+        checkedAt: now,
+        expiresAt,
+        databaseRevision: revision,
+        providerRevision,
+        hostSessions,
+        json,
+        etag,
+      });
+    }
+    return { json, etag };
+  };
+}
+
+export function sidebarETagMatches(
+  header: string | undefined,
+  etag: string,
+): boolean {
+  if (header === undefined) return false;
+  if (header.trim() === "*") return true;
+  const tags = /[\t ]*(?:(?:W\/)?("[\x21\x23-\x7e\x80-\xff]*")[\t ]*)?(?:,|$)/y;
+  const currentOpaqueTag = etag.slice(2);
+  let matched = false;
+  while (tags.lastIndex < header.length) {
+    const token = tags.exec(header);
+    if (token === null) return false;
+    matched ||= token[1] === currentOpaqueTag;
+  }
+  return matched;
+}

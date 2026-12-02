@@ -51,6 +51,7 @@ import {
   type SidebarBootstrapQuery,
   type ProjectWithThreadsResponse,
   type PublicApiSchema,
+  type SidebarBootstrapResponse,
 } from "@bb/server-contract";
 import type { Hono } from "hono";
 import type { AppDeps } from "../types.js";
@@ -131,6 +132,10 @@ import {
   resolveProjectSkillWorkspace,
   resolveProjectWorkspaceTarget,
 } from "../services/projects/project-workspace.js";
+import {
+  createSidebarBootstrapCache,
+  sidebarETagMatches,
+} from "./sidebar-bootstrap-cache.js";
 
 type ProjectResponseProjectFields = Omit<ProjectResponse, "sources">;
 
@@ -249,17 +254,18 @@ function buildProjectsWithThreadsResponse(
 function buildProjectsWithThreadsResponseFromRows(
   deps: AppDeps,
   projectRows: ProjectResponseProjectFields[],
-  pageThreads?: ThreadWithPendingInteractionState[],
+  options: { pageThreads?: ThreadWithPendingInteractionState[]; now?: number } = {},
 ): ProjectWithThreadsResponse[] {
   const projects = buildProjectResponsesFromRows(deps, projectRows);
   const projectIds = projects.map((project) => project.id);
   const threadRows =
-    pageThreads ??
+    options.pageThreads ??
     listThreadsWithPendingInteractionStateForProjects(deps.db, {
       archived: false,
       projectIds,
     });
   const threadResponses = toThreadListEntryResponses(deps, {
+    now: options.now,
     threads: threadRows,
   });
   const threadsByProjectId = new Map<
@@ -289,7 +295,8 @@ function buildProjectsWithThreadsResponseFromRows(
 function buildSidebarBootstrapResponse(
   deps: AppDeps,
   query: SidebarBootstrapQuery,
-) {
+  now: number,
+): SidebarBootstrapResponse {
   const personalProject = getPersonalProject(deps.db);
   if (!personalProject) {
     throw new ApiError(
@@ -306,7 +313,7 @@ function buildSidebarBootstrapResponse(
     const [personal, ...projects] = buildProjectsWithThreadsResponseFromRows(
       deps,
       [personalProject, ...publicProjects],
-      [...listPinnedSidebarThreads(deps.db), ...rows],
+      { pageThreads: [...listPinnedSidebarThreads(deps.db), ...rows], now },
     );
     if (!personal) throw new Error("Personal project response was not built");
     const attention =
@@ -334,6 +341,7 @@ function buildSidebarBootstrapResponse(
   const personalProjectResponse = buildProjectsWithThreadsResponseFromRows(
     deps,
     [personalProject],
+    { now },
   )[0];
   if (!personalProjectResponse) {
     throw new ApiError(
@@ -344,7 +352,9 @@ function buildSidebarBootstrapResponse(
   }
   return {
     sections: listThreadSections(deps.db),
-    projects: buildProjectsWithThreadsResponseFromRows(deps, publicProjects),
+    projects: buildProjectsWithThreadsResponseFromRows(deps, publicProjects, {
+      now,
+    }),
     personalProject: personalProjectResponse,
   };
 }
@@ -493,9 +503,19 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
     );
   });
 
-  get(routes.sidebarBootstrap, (context, query) =>
-    context.json(buildSidebarBootstrapResponse(deps, query)),
+  const readSidebarBootstrap = createSidebarBootstrapCache(deps, (now, query) =>
+    buildSidebarBootstrapResponse(deps, query, now),
   );
+  get(routes.sidebarBootstrap, (context, query) => {
+    const { json, etag } = readSidebarBootstrap(query);
+    context.header("ETag", etag);
+    context.header("Cache-Control", "private, no-cache");
+    context.header("Vary", "Accept-Encoding", { append: true });
+    if (sidebarETagMatches(context.req.header("If-None-Match"), etag)) {
+      return context.body(null, 304);
+    }
+    return context.body(json, 200, { "Content-Type": "application/json" });
+  });
 
   post(routes.create, async (context, payload) => {
     const { source } = payload;

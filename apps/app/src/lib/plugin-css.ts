@@ -66,7 +66,9 @@ function whenStylesheetSettled(
   record: PluginCssRecord,
   url: string,
 ): Promise<void> {
-  if (record.loadedUrl === url) return Promise.resolve();
+  if (record.loadedUrl === url && linkUrl(record.pendingStylesheet) !== url) {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     record.settleWaiters.push({ url, resolve });
   });
@@ -89,16 +91,17 @@ function startPreload(
   record.preload = link;
   link.onload = () => {
     link.remove();
-    if (record.preload === link) record.preload = null;
+    if (record.preload !== link) return;
+    record.preload = null;
     if (record.url === url) {
       record.loadedUrl = url;
-      if (record.consumers > 0) activateStylesheet(pluginId, record, url);
     }
     settle(record, (waiting) => waiting === url);
   };
   link.onerror = () => {
     link.remove();
-    if (record.preload === link) record.preload = null;
+    if (record.preload !== link) return;
+    record.preload = null;
     if (record.url === url) warnLoadFailure(pluginId, url);
     settle(record, (waiting) => waiting === url);
   };
@@ -201,6 +204,7 @@ export function prefetchPluginCss(url: string): void {
 export function applyPluginCss(
   pluginId: string,
   url: string | null,
+  options?: { deferIfUnused: boolean },
 ): Promise<void> {
   const record = recordFor(pluginId);
   if (url === null) {
@@ -216,25 +220,25 @@ export function applyPluginCss(
   }
 
   url = hostTailwindUrl(url);
+  const speculative = options?.deferIfUnused === true && record.consumers === 0;
   if (record.url === url) {
     if (record.consumers > 0) activateStylesheet(pluginId, record, url);
-    else startPreload(pluginId, record, url);
-    return whenStylesheetSettled(record, url);
-  }
-
-  cancelDeferredDeactivate(record);
-  record.url = url;
-  record.loadedUrl = linkUrl(record.stylesheet) === url ? url : null;
-  removeLink(record.preload);
-  record.preload = null;
-  settle(record, (waiting) => waiting !== url);
-  if (record.consumers > 0) {
-    activateStylesheet(pluginId, record, url);
+    else startPreload(pluginId, record, url, speculative);
   } else {
-    deactivateStylesheet(record);
-    startPreload(pluginId, record, url);
+    cancelDeferredDeactivate(record);
+    record.url = url;
+    record.loadedUrl = linkUrl(record.stylesheet) === url ? url : null;
+    removeLink(record.preload);
+    record.preload = null;
+    settle(record, (waiting) => waiting !== url);
+    if (record.consumers > 0) {
+      activateStylesheet(pluginId, record, url);
+    } else {
+      deactivateStylesheet(record);
+      startPreload(pluginId, record, url, speculative);
+    }
   }
-  return whenStylesheetSettled(record, url);
+  return speculative ? Promise.resolve() : whenStylesheetSettled(record, url);
 }
 
 export function retainPluginCss(pluginId: string): () => void {
