@@ -7,7 +7,7 @@ import {
 } from "@bb/server-contract";
 import { listSidebarNavigationThreads } from "@/hooks/cache-owners/query-cache";
 import { apiClient } from "@/lib/api-server";
-import { request, requestOptions } from "@/lib/api";
+import { request } from "@/lib/api";
 import {
   useEnvironmentListRealtimeSubscription,
   useHostListRealtimeSubscription,
@@ -49,7 +49,7 @@ function fetchSidebarNavigation(
             },
           }
         : undefined,
-      requestOptions(signal),
+      { init: { cache: "no-cache", signal } },
     ),
   );
 }
