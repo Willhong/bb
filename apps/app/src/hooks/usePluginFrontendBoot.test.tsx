@@ -19,7 +19,8 @@ const mocks = vi.hoisted(() => ({
   systemConfigData: undefined as unknown,
 }));
 
-vi.mock("@/lib/split-prefetch", () => ({
+vi.mock("@/lib/split-prefetch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/split-prefetch")>()),
   holdSplitPreloads: () => mocks.releaseSplitPreloads,
 }));
 
@@ -54,6 +55,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   appQueryClient.clear();
+  vi.unstubAllGlobals();
   document.head
     .querySelectorAll(
       'link[rel="modulepreload"], link[data-bb-plugin-css-prefetch]',
