@@ -235,12 +235,32 @@ describe("reconcilePluginFrontends load scheduling", () => {
     await done;
   });
 
-  it("downloads the largest bundle and thirteen upcoming bundles ahead of the import lanes", async () => {
+  it.each([
+    { protocol: "http/1.1", concurrency: 6, downloadAhead: 6 },
+    { protocol: "http/1.0", concurrency: 6, downloadAhead: 6 },
+    { protocol: "h2", concurrency: 10, downloadAhead: 14 },
+    { protocol: undefined, concurrency: 10, downloadAhead: 14 },
+  ])("uses $concurrency import lanes and prefetches $downloadAhead bundles ahead for protocol $protocol", async ({
+    protocol,
+    concurrency,
+    downloadAhead,
+  }) => {
     const imports = makeDeferredImports();
     const prefetchModule = vi.fn();
     const background = Array.from({ length: 30 }, (_, index) =>
       candidate(`background-${index}`, index),
     );
+    const navigationEntry = {
+      entryType: "navigation",
+      name: "/",
+      startTime: 0,
+      duration: 0,
+      toJSON: () => ({}),
+      nextHopProtocol: protocol,
+    };
+    const getEntriesByType = vi
+      .spyOn(performance, "getEntriesByType")
+      .mockReturnValue(protocol === undefined ? [] : [navigationEntry]);
     const done = reconcilePluginFrontends(
       createPluginFrontendReconcileState(),
       makeDeps([candidate("thread-list", 900), ...background], {
@@ -250,22 +270,29 @@ describe("reconcilePluginFrontends load scheduling", () => {
         prefetchModule,
       }),
     );
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    expect(prefetchModule).not.toHaveBeenCalled();
+    try {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expect(prefetchModule).not.toHaveBeenCalled();
 
-    await imports.resolveNext();
-    const urls = background.map(({ bundle }) => bundle.jsUrl);
-    expect(prefetchModule.mock.calls.map(([url]) => url)).toEqual([
-      urls[29],
-      ...urls.slice(10, 23),
-    ]);
-    expect(imports.started.slice(1)).toEqual(urls.slice(0, 10));
+      await imports.resolveNext();
+      const urls = background.map(({ bundle }) => bundle.jsUrl);
+      const nextIndex = concurrency + downloadAhead - 1;
+      expect(prefetchModule.mock.calls.map(([url]) => url)).toEqual([
+        urls.at(-1),
+        ...urls.slice(concurrency, nextIndex),
+      ]);
+      expect(imports.started.slice(1)).toEqual(urls.slice(0, concurrency));
+      expect(imports.pending()).toBe(concurrency);
 
-    await imports.resolveNext();
-    expect(prefetchModule).toHaveBeenLastCalledWith(urls[23]);
-    while (imports.pending() > 0) await imports.resolveNext();
-    await done;
-    expect(prefetchModule).toHaveBeenCalledTimes(20);
+      await imports.resolveNext();
+      expect(prefetchModule).toHaveBeenLastCalledWith(urls[nextIndex]);
+      expect(imports.pending()).toBe(concurrency);
+      while (imports.pending() > 0) await imports.resolveNext();
+      await done;
+      expect(prefetchModule).toHaveBeenCalledTimes(urls.length - concurrency);
+    } finally {
+      getEntriesByType.mockRestore();
+    }
   });
 
   it("downloads a split bundle's static chunks together with its entry when it downloads ahead", async () => {

@@ -486,7 +486,7 @@ describe("reconcilePluginFrontends", () => {
     );
   });
 
-  it("publishes background registrations while their speculative CSS downloads", async () => {
+  it("publishes unused background plugins without fetching CSS until a consumer mounts", async () => {
     const { deps, reconcile } = reconcileHarness(
       [candidate("background", "v1")],
       { realCss: true },
@@ -496,22 +496,23 @@ describe("reconcilePluginFrontends", () => {
       finished = true;
     });
     await flushAsyncWork();
-    const preload = cssPreloads("background")[0];
     try {
       expect(finished).toBe(true);
       expect(deps.setRegistrations).toHaveBeenCalledWith(
         "background",
         expect.anything(),
       );
-      expect(preload?.fetchPriority).toBe("low");
+      expect(cssPreloads("background")).toHaveLength(0);
       expect(cssLinks("background")).toHaveLength(0);
     } finally {
-      fireLoad(preload);
+      fireLoad(cssPreloads("background")[0]);
       await boot;
     }
 
     const release = retainPluginCss("background");
     expect(cssHrefs("background")).toEqual([pluginSheet("background", "v1")]);
+    expect(cssPreloads("background")).toHaveLength(0);
+    fireLoad(cssLinks("background")[0]);
     release();
   });
 
@@ -1432,6 +1433,23 @@ describe("applyPluginCss", () => {
 
   const sheet = (hash: string) =>
     `/assets/app.css?h=${hash}&host-tailwind=${HOST_TAILWIND_VERSION}&css-scope=plugin-attribute-v1`;
+
+  it("clears a superseded preload and waits to load the deferred URL on retain", async () => {
+    const first = applyPluginCss("hello", "/assets/app.css?h=aaa");
+    expect(cssPreloads("hello")).toHaveLength(1);
+
+    await applyPluginCss("hello", "/assets/app.css?h=bbb", {
+      deferIfUnused: true,
+    });
+    await first;
+    expect(cssPreloads("hello")).toHaveLength(0);
+    expect(cssLinks("hello")).toHaveLength(0);
+
+    const release = retainPluginCss("hello");
+    expect(cssHrefs("hello")).toEqual([sheet("bbb")]);
+    fireLoad(cssLinks("hello")[0]);
+    release();
+  });
 
   it("keys plugin UI labeled the old way once it requests a stylesheet", async () => {
     retainPluginCss("hello");

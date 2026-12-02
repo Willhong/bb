@@ -54,11 +54,7 @@ import {
 } from "./plugin-app-definition";
 import { setPluginAssetIcons } from "@bb/shared-ui/icon-registry";
 import { setPluginLogoUrls, type PluginLogoUrls } from "./plugin-logos";
-import {
-  pluginRuntimeGroupsFor,
-  warmPluginRuntimeGroups,
-} from "./plugin-runtime-groups";
-import { queueSplitPreload } from "./split-prefetch";
+import { pluginRuntimeGroupsFor } from "./plugin-runtime-groups";
 import { loadLazyComponents, ORDERED_REVEAL_BOUND_MS } from "./lazy-parts";
 import { startRestoredCoreContributionParts } from "./core-contribution-parts";
 import {
@@ -201,12 +197,6 @@ export async function loadPluginFrontend(
     const mod = await deps.importModule(bundle.jsUrl);
     if (typeof mod !== "object" || mod === null) {
       throw new Error("bundle did not evaluate to a module namespace");
-    }
-    if (bundle.lazyChunkUrls.length > 0 || bundle.lazyRuntimeSlots.length > 0) {
-      queueSplitPreload(async () => {
-        for (const url of bundle.lazyChunkUrls) deps.prefetchModule(url);
-        warmPluginRuntimeGroups(bundle.lazyRuntimeSlots);
-      });
     }
     return {
       pluginId,
@@ -370,8 +360,6 @@ export async function fetchFrontendCandidates(
 export { applyPluginCss } from "./plugin-css";
 
 const PRIORITY_PLUGIN_LOAD_CONCURRENCY = 3;
-const BACKGROUND_PLUGIN_LOAD_CONCURRENCY = 10;
-const BACKGROUND_PLUGIN_DOWNLOAD_AHEAD = 14;
 
 export function orderPluginFrontendCandidates(
   candidates: readonly PluginFrontendCandidate[],
@@ -833,6 +821,16 @@ async function reconcileCandidates(
   await deps.whenScreenPainted();
   if (state.discarded) return;
 
+  const navigation =
+    globalThis.performance?.getEntriesByType?.("navigation")?.[0];
+  const protocol =
+    navigation && "nextHopProtocol" in navigation
+      ? navigation.nextHopProtocol
+      : undefined;
+  const isHttp1 = protocol === "http/1.1" || protocol === "http/1.0";
+  const backgroundConcurrency = isHttp1 ? 6 : 10;
+  const backgroundDownloadAhead = isHttp1 ? 6 : 14;
+
   const prefetched = new Set<string>();
   const canPrefetch = (candidate: PluginFrontendCandidate) =>
     candidate.bundle.compatible && !isCandidateApplied(candidate, state);
@@ -845,21 +843,21 @@ async function reconcileCandidates(
     }
   };
   const largest = background
-    .slice(BACKGROUND_PLUGIN_LOAD_CONCURRENCY)
+    .slice(backgroundConcurrency)
     .reverse()
     .find(canPrefetch);
-  const lookAhead = BACKGROUND_PLUGIN_DOWNLOAD_AHEAD - (largest ? 1 : 0);
+  const lookAhead = backgroundDownloadAhead - (largest ? 1 : 0);
   await runWithConcurrencyLimit(
     background,
-    BACKGROUND_PLUGIN_LOAD_CONCURRENCY,
+    backgroundConcurrency,
     async (candidate, index) => {
       if (state.discarded) return;
-      if (index === BACKGROUND_PLUGIN_LOAD_CONCURRENCY - 1) {
+      if (index === backgroundConcurrency - 1) {
         if (largest !== undefined) prefetch(largest);
         for (const next of background.slice(index + 1, index + 1 + lookAhead)) {
           prefetch(next);
         }
-      } else if (index >= BACKGROUND_PLUGIN_LOAD_CONCURRENCY) {
+      } else if (index >= backgroundConcurrency) {
         const next = background[index + lookAhead];
         if (next !== undefined) prefetch(next);
       }
