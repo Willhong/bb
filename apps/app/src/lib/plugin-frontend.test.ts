@@ -19,6 +19,7 @@ import {
 } from "./plugin-sdk-app-impl";
 import { settleLazyModules } from "@/test/lazy-modules";
 import { pluginRuntimeGroupsFor } from "./plugin-runtime-groups";
+import * as splitPrefetch from "./split-prefetch";
 
 function candidate(
   pluginId: string,
@@ -208,7 +209,7 @@ describe("installPluginRuntime", () => {
 });
 
 describe("split plugin bundles", () => {
-  it("preloads the entry's static chunks with it and keeps lazy chunks off the load path", async () => {
+  it("preloads static chunks with the entry and skips idle warming of lazy chunks and runtime slots", async () => {
     const shared =
       "/api/v1/plugin-app-assets/0123456789abcdef/chunks/chunk-A.js";
     const lazySurface =
@@ -222,21 +223,29 @@ describe("split plugin bundles", () => {
       return { default: {} };
     });
 
-    const record = await loadPluginFrontend(
-      candidate("split", {
-        jsUrl: "/api/v1/plugin-app-assets/0123456789abcdef/app.js",
-        staticChunkUrls: [shared],
-        lazyChunkUrls: [lazySurface],
-        lazyRuntimeSlots: ["pierreDiffs"],
-      }),
-      { importModule, prefetchModule, warn: vi.fn() },
-    );
+    const queueSplitPreload = vi
+      .spyOn(splitPrefetch, "queueSplitPreload")
+      .mockImplementation(() => {});
+    try {
+      const record = await loadPluginFrontend(
+        candidate("split", {
+          jsUrl: "/api/v1/plugin-app-assets/0123456789abcdef/app.js",
+          staticChunkUrls: [shared],
+          lazyChunkUrls: [lazySurface],
+          lazyRuntimeSlots: ["pierreDiffs"],
+        }),
+        { importModule, prefetchModule, warn: vi.fn() },
+      );
 
-    expect(record.status).toBe("loaded");
-    expect(events).toEqual([
-      `prefetch ${shared}`,
-      "import /api/v1/plugin-app-assets/0123456789abcdef/app.js",
-    ]);
+      expect(record.status).toBe("loaded");
+      expect(events).toEqual([
+        `prefetch ${shared}`,
+        "import /api/v1/plugin-app-assets/0123456789abcdef/app.js",
+      ]);
+      expect(queueSplitPreload).not.toHaveBeenCalled();
+    } finally {
+      queueSplitPreload.mockRestore();
+    }
   });
 
   it("has a host loader for every slot the build loads on demand", () => {

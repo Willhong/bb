@@ -221,9 +221,10 @@ export function applyPluginCss(
 
   url = hostTailwindUrl(url);
   const speculative = options?.deferIfUnused === true && record.consumers === 0;
+  const shouldPreload = !speculative || record.stylesheet !== null;
   if (record.url === url) {
     if (record.consumers > 0) activateStylesheet(pluginId, record, url);
-    else startPreload(pluginId, record, url, speculative);
+    else if (shouldPreload) startPreload(pluginId, record, url, speculative);
   } else {
     cancelDeferredDeactivate(record);
     record.url = url;
@@ -235,7 +236,7 @@ export function applyPluginCss(
       activateStylesheet(pluginId, record, url);
     } else {
       deactivateStylesheet(record);
-      startPreload(pluginId, record, url, speculative);
+      if (shouldPreload) startPreload(pluginId, record, url, speculative);
     }
   }
   return speculative ? Promise.resolve() : whenStylesheetSettled(record, url);
