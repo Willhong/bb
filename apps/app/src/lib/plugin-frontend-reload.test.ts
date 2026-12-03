@@ -453,11 +453,13 @@ describe("reconcilePluginFrontends", () => {
     expect(deps.applyCss).toHaveBeenCalledWith(
       "hello",
       "/api/v1/plugins/hello/assets/app.css?h=bbb",
+      { deferIfUnused: true },
     );
   });
 
-  it("waits for the stylesheet before publishing registrations", async () => {
+  it("waits for a priority plugin's stylesheet before publishing registrations", async () => {
     const { deps, reconcile } = reconcileHarness([candidate("hello", "aaa")]);
+    deps.priorityPluginIds = () => ["hello"];
     const cssGate: { release: (() => void) | null } = { release: null };
     vi.mocked(deps.applyCss).mockImplementation(
       () =>
@@ -480,6 +482,36 @@ describe("reconcilePluginFrontends", () => {
       "hello",
       expect.anything(),
     );
+  });
+
+  it("publishes unused background plugins without fetching CSS until a consumer mounts", async () => {
+    const { deps, reconcile } = reconcileHarness(
+      [candidate("background", "v1")],
+      { realCss: true },
+    );
+    let finished = false;
+    const boot = reconcile().then(() => {
+      finished = true;
+    });
+    await flushAsyncWork();
+    try {
+      expect(finished).toBe(true);
+      expect(deps.setRegistrations).toHaveBeenCalledWith(
+        "background",
+        expect.anything(),
+      );
+      expect(cssPreloads("background")).toHaveLength(0);
+      expect(cssLinks("background")).toHaveLength(0);
+    } finally {
+      fireLoad(cssPreloads("background")[0]);
+      await boot;
+    }
+
+    const release = retainPluginCss("background");
+    expect(cssHrefs("background")).toEqual([pluginSheet("background", "v1")]);
+    expect(cssPreloads("background")).toHaveLength(0);
+    fireLoad(cssLinks("background")[0]);
+    release();
   });
 
   it("reloading twice leaves exactly one homepage section registered (design §9 exit criterion)", async () => {
@@ -507,6 +539,9 @@ describe("reconcilePluginFrontends", () => {
       realCss: true,
       realSlots: true,
     });
+    deps.restoredLazyParts = () => [
+      { kind: "nav-panel-page", pluginId: "hello", path: "panel" },
+    ];
     deps.importModule.mockResolvedValue({
       default: definePluginApp((app) => {
         app.slots.navPanel({
@@ -552,7 +587,6 @@ describe("reconcilePluginFrontends", () => {
   });
 
   it("retains CSS for a content script's whole generation, including cleanup", async () => {
-    autoLoadPluginStylesheets();
     const { deps, reconcile } = reconcileHarness(
       [candidate("shell-owner", "v1")],
       { realCss: true },
@@ -571,7 +605,11 @@ describe("reconcilePluginFrontends", () => {
       }),
     );
 
-    await reconcile();
+    const boot = reconcile();
+    await flushAsyncWork();
+    expect(events).toEqual([]);
+    fireLoad(cssLinks("shell-owner")[0]);
+    await boot;
     expect(events).toEqual(["mount:true"]);
     expect(stylesheetIsActive()).toBe(true);
 
@@ -588,6 +626,7 @@ describe("reconcilePluginFrontends", () => {
     deps.importModule.mockImplementation(async (url) =>
       versionedSectionModule(url),
     );
+    deps.priorityPluginIds = () => ["hello"];
     const sheet = (version: string) => pluginSheet("hello", version);
     const container = renderIntoBody(createElement(MountedHomepageSections));
 
@@ -601,6 +640,7 @@ describe("reconcilePluginFrontends", () => {
     expect(container.textContent).toContain("hello v1");
     fireLoad(cssLinks("hello")[0]);
 
+    deps.priorityPluginIds = () => [];
     const reloadV2 = reconcile([candidate("hello", "v2")]);
     await flushAsyncWork();
     expect(cssHrefs("hello")).toEqual([sheet("v1"), sheet("v2")]);
@@ -632,6 +672,7 @@ describe("reconcilePluginFrontends", () => {
     const { state, deps, reconcile } = reconcileHarness([
       candidate("hello", "v1"),
     ]);
+    deps.priorityPluginIds = () => ["hello"];
     deps.cssReadyTimeoutMs = 20;
     vi.mocked(deps.applyCss).mockImplementation(
       () => new Promise<void>(() => {}),
@@ -1336,6 +1377,7 @@ describe("reconcilePluginFrontends", () => {
     expect(deps.applyCss).toHaveBeenCalledWith(
       "hello",
       "/api/v1/plugins/hello/assets/app.css?h=v1",
+      { deferIfUnused: true },
     );
 
     await reconcile([candidate("hello", "v2", { cssUrl: null })]);
@@ -1389,6 +1431,23 @@ describe("applyPluginCss", () => {
 
   const sheet = (hash: string) =>
     `/assets/app.css?h=${hash}&host-tailwind=${HOST_TAILWIND_VERSION}&css-scope=plugin-attribute-v1`;
+
+  it("clears a superseded preload and waits to load the deferred URL on retain", async () => {
+    const first = applyPluginCss("hello", "/assets/app.css?h=aaa");
+    expect(cssPreloads("hello")).toHaveLength(1);
+
+    await applyPluginCss("hello", "/assets/app.css?h=bbb", {
+      deferIfUnused: true,
+    });
+    await first;
+    expect(cssPreloads("hello")).toHaveLength(0);
+    expect(cssLinks("hello")).toHaveLength(0);
+
+    const release = retainPluginCss("hello");
+    expect(cssHrefs("hello")).toEqual([sheet("bbb")]);
+    fireLoad(cssLinks("hello")[0]);
+    release();
+  });
 
   it("keys plugin UI labeled the old way once it requests a stylesheet", async () => {
     retainPluginCss("hello");

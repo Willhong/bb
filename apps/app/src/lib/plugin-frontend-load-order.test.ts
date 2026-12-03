@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { definePluginApp } from "./plugin-app-definition";
 import { registerLazyPart } from "./lazy-parts";
@@ -49,7 +50,7 @@ function makeDeferredImports() {
       const [url, resolve] = [...resolvers][0]!;
       resolvers.delete(url);
       resolve();
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      await setImmediate();
     },
   };
 }
@@ -109,52 +110,48 @@ describe("orderPluginFrontendCandidates", () => {
 });
 
 describe("reconcilePluginFrontends load scheduling", () => {
-  it("imports at most PLUGIN_FRONTEND_LOAD_CONCURRENCY bundles at once, in priority order", async () => {
+  it("keeps priority imports ahead of ten background lanes and refills each freed lane", async () => {
     const imports = makeDeferredImports();
     const state = createPluginFrontendReconcileState();
+    const background = Array.from({ length: 12 }, (_, index) =>
+      candidate(`background-${index}`, index),
+    );
+    const priority = ["panel", "composer", "navigation", "thread-list"].map(
+      (id) => candidate(id, 700),
+    );
     const deps = makeDeps(
-      [
-        candidate("big", 900),
-        candidate("mid", 500),
-        candidate("small", 100),
-        candidate("tiny", 10),
-        candidate("panel", 700),
-      ],
+      [...background.slice().reverse(), ...priority.slice().reverse()],
       {
         importModule: imports.importModule,
-        priorityPluginIds: () => ["panel"],
-        restoredLazyParts: () => [],
+        priorityPluginIds: () => priority.map(({ pluginId }) => pluginId),
       },
     );
     const done = reconcilePluginFrontends(state, deps);
     for (let i = 0; i < 10; i += 1) await Promise.resolve();
 
+    expect(imports.started).toEqual(
+      priority.slice(0, 3).map(({ bundle }) => bundle.jsUrl),
+    );
+    await imports.resolveNext();
+    const priorityUrls = priority.map(({ bundle }) => bundle.jsUrl);
+    expect(imports.started).toEqual(priorityUrls);
+    await imports.resolveNext();
+    await imports.resolveNext();
+    expect(imports.started).toEqual(priorityUrls);
+    await imports.resolveNext();
+    const backgroundUrls = background.map(({ bundle }) => bundle.jsUrl);
     expect(imports.started).toEqual([
-      "/api/v1/plugins/panel/assets/app.js?h=h",
-      "/api/v1/plugins/tiny/assets/app.js?h=h",
-      "/api/v1/plugins/small/assets/app.js?h=h",
+      ...priorityUrls,
+      ...backgroundUrls.slice(0, 10),
     ]);
-
+    expect(imports.pending()).toBe(10);
     await imports.resolveNext();
-    expect(imports.started).toHaveLength(4);
-    expect(imports.started[3]).toBe("/api/v1/plugins/mid/assets/app.js?h=h");
-
-    await imports.resolveNext();
-    expect(imports.started).toHaveLength(5);
-    expect(imports.started[4]).toBe("/api/v1/plugins/big/assets/app.js?h=h");
-
-    await imports.resolveNext();
-    await imports.resolveNext();
-    await imports.resolveNext();
+    expect(imports.started.at(-1)).toBe(backgroundUrls[10]);
+    expect(imports.pending()).toBe(10);
+    while (imports.pending() > 0) await imports.resolveNext();
     await done;
-    expect([...state.records.keys()].sort()).toEqual([
-      "big",
-      "mid",
-      "panel",
-      "small",
-      "tiny",
-    ]);
-    expect(deps.setRegistrations).toHaveBeenCalledTimes(5);
+    expect(state.records.size).toBe(16);
+    expect(deps.setRegistrations).toHaveBeenCalledTimes(16);
   });
 
   it("publishes priority plugins while the remaining imports are still pending", async () => {
@@ -238,43 +235,64 @@ describe("reconcilePluginFrontends load scheduling", () => {
     await done;
   });
 
-  it("downloads the next bundles ahead of the import lanes once priority plugins load", async () => {
-    const imports = makeDeferredImports();
-    const prefetchModule = vi.fn();
-    const done = reconcilePluginFrontends(
-      createPluginFrontendReconcileState(),
-      makeDeps(
-        [
-          candidate("thread-list", 900),
-          candidate("a", 10),
-          candidate("b", 20),
-          candidate("c", 30),
-          candidate("d", 40),
-          candidate("e", 50),
-          candidate("f", 60),
-        ],
-        {
+  it.each([
+    { protocol: "http/1.1", concurrency: 6, downloadAhead: 6 },
+    { protocol: "http/1.0", concurrency: 6, downloadAhead: 6 },
+    { protocol: "h2", concurrency: 10, downloadAhead: 14 },
+    { protocol: undefined, concurrency: 10, downloadAhead: 14 },
+  ])(
+    "uses $concurrency import lanes and prefetches $downloadAhead bundles ahead for protocol $protocol",
+    async ({ protocol, concurrency, downloadAhead }) => {
+      const imports = makeDeferredImports();
+      const prefetchModule = vi.fn();
+      const background = Array.from({ length: 30 }, (_, index) =>
+        candidate(`background-${index}`, index),
+      );
+      const navigationEntry = {
+        entryType: "navigation",
+        name: "/",
+        startTime: 0,
+        duration: 0,
+        toJSON: () => ({}),
+        nextHopProtocol: protocol,
+      };
+      const getEntriesByType = vi
+        .spyOn(performance, "getEntriesByType")
+        .mockReturnValue(protocol === undefined ? [] : [navigationEntry]);
+      const done = reconcilePluginFrontends(
+        createPluginFrontendReconcileState(),
+        makeDeps([candidate("thread-list", 900), ...background], {
           importModule: imports.importModule,
           priorityPluginIds: () => ["thread-list"],
           restoredLazyParts: () => [],
           prefetchModule,
-        },
-      ),
-    );
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    expect(prefetchModule).not.toHaveBeenCalled();
+        }),
+      );
+      try {
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+        expect(prefetchModule).not.toHaveBeenCalled();
 
-    await imports.resolveNext();
-    const prefetchedIds = () =>
-      prefetchModule.mock.calls.map(([url]) => String(url).split("/")[4]);
-    expect(prefetchedIds()).toEqual(["d", "e", "f"]);
+        await imports.resolveNext();
+        const urls = background.map(({ bundle }) => bundle.jsUrl);
+        const nextIndex = concurrency + downloadAhead - 1;
+        expect(prefetchModule.mock.calls.map(([url]) => url)).toEqual([
+          urls.at(-1),
+          ...urls.slice(concurrency, nextIndex),
+        ]);
+        expect(imports.started.slice(1)).toEqual(urls.slice(0, concurrency));
+        expect(imports.pending()).toBe(concurrency);
 
-    while (imports.started.length < 7 || imports.pending() > 0) {
-      await imports.resolveNext();
-    }
-    await done;
-    expect(prefetchedIds()).toEqual(["d", "e", "f"]);
-  });
+        await imports.resolveNext();
+        expect(prefetchModule).toHaveBeenLastCalledWith(urls[nextIndex]);
+        expect(imports.pending()).toBe(concurrency);
+        while (imports.pending() > 0) await imports.resolveNext();
+        await done;
+        expect(prefetchModule).toHaveBeenCalledTimes(urls.length - concurrency);
+      } finally {
+        getEntriesByType.mockRestore();
+      }
+    },
+  );
 
   it("downloads a split bundle's static chunks together with its entry when it downloads ahead", async () => {
     const imports = makeDeferredImports();
@@ -291,9 +309,9 @@ describe("reconcilePluginFrontends load scheduling", () => {
       makeDeps(
         [
           candidate("thread-list", 900),
-          candidate("a", 10),
-          candidate("b", 20),
-          candidate("c", 30),
+          ...Array.from({ length: 10 }, (_, index) =>
+            candidate(`background-${index}`, index),
+          ),
           split,
         ],
         {
@@ -311,9 +329,7 @@ describe("reconcilePluginFrontends load scheduling", () => {
       split.bundle.jsUrl,
       "/api/v1/plugin-app-assets/0123456789abcdef/chunks/chunk-A.js",
     ]);
-    while (imports.started.length < 5 || imports.pending() > 0) {
-      await imports.resolveNext();
-    }
+    while (imports.pending() > 0) await imports.resolveNext();
     await done;
     expect(prefetchModule.mock.calls.map(([url]) => url)).not.toContain(
       "/api/v1/plugin-app-assets/0123456789abcdef/chunks/Panel-B.js",
@@ -379,15 +395,13 @@ describe("reconcilePluginFrontends load scheduling", () => {
     );
     expect(section.load).toHaveBeenCalledTimes(1);
     expect(tab.load).not.toHaveBeenCalled();
-    expect(setRegistrations.mock.calls.map(([pluginId]) => pluginId)).toEqual([
-      "other",
-    ]);
+    expect(setRegistrations).not.toHaveBeenCalled();
 
     section.finish();
     await done;
     expect(setRegistrations.mock.calls.map(([pluginId]) => pluginId)).toEqual([
-      "other",
       "owner",
+      "other",
     ]);
     expect(tab.load).not.toHaveBeenCalled();
   });

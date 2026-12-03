@@ -54,11 +54,7 @@ import {
 } from "./plugin-app-definition";
 import { setPluginAssetIcons } from "@bb/shared-ui/icon-registry";
 import { setPluginLogoUrls, type PluginLogoUrls } from "./plugin-logos";
-import {
-  pluginRuntimeGroupsFor,
-  warmPluginRuntimeGroups,
-} from "./plugin-runtime-groups";
-import { queueSplitPreload } from "./split-prefetch";
+import { pluginRuntimeGroupsFor } from "./plugin-runtime-groups";
 import { loadLazyComponents, ORDERED_REVEAL_BOUND_MS } from "./lazy-parts";
 import { startRestoredCoreContributionParts } from "./core-contribution-parts";
 import {
@@ -200,12 +196,6 @@ export async function loadPluginFrontend(
     const mod = await deps.importModule(bundle.jsUrl);
     if (typeof mod !== "object" || mod === null) {
       throw new Error("bundle did not evaluate to a module namespace");
-    }
-    if (bundle.lazyChunkUrls.length > 0 || bundle.lazyRuntimeSlots.length > 0) {
-      queueSplitPreload(async () => {
-        for (const url of bundle.lazyChunkUrls) deps.prefetchModule(url);
-        warmPluginRuntimeGroups(bundle.lazyRuntimeSlots);
-      });
     }
     return {
       pluginId,
@@ -373,8 +363,7 @@ export async function fetchFrontendCandidates(
 
 export { applyPluginCss } from "./plugin-css";
 
-const PLUGIN_FRONTEND_LOAD_CONCURRENCY = 3;
-const PLUGIN_FRONTEND_DOWNLOAD_AHEAD = 3;
+const PRIORITY_PLUGIN_LOAD_CONCURRENCY = 3;
 
 export function orderPluginFrontendCandidates(
   candidates: readonly PluginFrontendCandidate[],
@@ -444,7 +433,11 @@ export interface PluginFrontendReconcileDeps {
   fetchCandidates: () => Promise<PluginFrontendCandidates>;
   importModule: (url: string) => Promise<unknown>;
   importRetryDelaysMs: readonly number[];
-  applyCss: (pluginId: string, url: string | null) => void | Promise<void>;
+  applyCss: (
+    pluginId: string,
+    url: string | null,
+    options?: { deferIfUnused: boolean },
+  ) => void | Promise<void>;
   prefetchCss: (url: string) => void;
   prefetchModule: (url: string) => void;
   retainCss: (pluginId: string) => () => void;
@@ -678,8 +671,13 @@ async function applyCssBeforePublish(
   pluginId: string,
   url: string | null,
   deps: PluginFrontendReconcileDeps,
+  deferIfUnused: boolean,
 ): Promise<void> {
-  const applied = Promise.resolve(deps.applyCss(pluginId, url));
+  const applied = Promise.resolve(
+    deferIfUnused && url !== null
+      ? deps.applyCss(pluginId, url, { deferIfUnused: true })
+      : deps.applyCss(pluginId, url),
+  );
   if (url === null) {
     await applied;
     return;
@@ -802,50 +800,72 @@ async function reconcileCandidates(
 ): Promise<void> {
   const priorityPluginIds = deps.priorityPluginIds();
   const ordered = orderPluginFrontendCandidates(candidates, priorityPluginIds);
-  let pendingPriority = ordered.filter((candidate) =>
+  const priorityCount = ordered.filter((candidate) =>
     priorityPluginIds.includes(candidate.pluginId),
   ).length;
-  let untaken = 0;
-  const prefetched = new Set<string>();
-  const prefetchAhead = () => {
-    if (pendingPriority > 0) return;
-    for (const candidate of ordered.slice(
-      untaken,
-      untaken + PLUGIN_FRONTEND_DOWNLOAD_AHEAD,
-    )) {
-      if (
-        prefetched.has(candidate.pluginId) ||
-        !candidate.bundle.compatible ||
-        isCandidateApplied(candidate, state)
-      ) {
-        continue;
-      }
-      prefetched.add(candidate.pluginId);
-      deps.prefetchModule(candidate.bundle.jsUrl);
-      for (const url of candidate.bundle.staticChunkUrls) {
-        deps.prefetchModule(url);
-      }
+  const reconcile = async (
+    candidate: PluginFrontendCandidate,
+    priority: boolean,
+  ) => {
+    try {
+      await reconcileCandidate(candidate, state, deps, priority);
+    } finally {
+      deps.settlePluginLoad(candidate.pluginId);
     }
   };
-  if (pendingPriority === 0) priorityLoaded();
   await runWithConcurrencyLimit(
-    ordered,
-    PLUGIN_FRONTEND_LOAD_CONCURRENCY,
+    ordered.slice(0, priorityCount),
+    PRIORITY_PLUGIN_LOAD_CONCURRENCY,
+    (candidate) => reconcile(candidate, true),
+  );
+  priorityLoaded();
+
+  const background = ordered.slice(priorityCount);
+  if (background.length === 0 || state.discarded) return;
+  await deps.whenScreenPainted();
+  if (state.discarded) return;
+
+  const navigation =
+    globalThis.performance?.getEntriesByType?.("navigation")?.[0];
+  const protocol =
+    navigation && "nextHopProtocol" in navigation
+      ? navigation.nextHopProtocol
+      : undefined;
+  const isHttp1 = protocol === "http/1.1" || protocol === "http/1.0";
+  const backgroundConcurrency = isHttp1 ? 6 : 10;
+  const backgroundDownloadAhead = isHttp1 ? 6 : 14;
+
+  const prefetched = new Set<string>();
+  const canPrefetch = (candidate: PluginFrontendCandidate) =>
+    candidate.bundle.compatible && !isCandidateApplied(candidate, state);
+  const prefetch = (candidate: PluginFrontendCandidate) => {
+    if (prefetched.has(candidate.pluginId) || !canPrefetch(candidate)) return;
+    prefetched.add(candidate.pluginId);
+    deps.prefetchModule(candidate.bundle.jsUrl);
+    for (const url of candidate.bundle.staticChunkUrls) {
+      deps.prefetchModule(url);
+    }
+  };
+  const largest = background
+    .slice(backgroundConcurrency)
+    .reverse()
+    .find(canPrefetch);
+  const lookAhead = backgroundDownloadAhead - (largest ? 1 : 0);
+  await runWithConcurrencyLimit(
+    background,
+    backgroundConcurrency,
     async (candidate, index) => {
-      if (!priorityPluginIds.includes(candidate.pluginId)) {
-        await deps.whenScreenPainted();
-      }
-      untaken = index + 1;
-      prefetchAhead();
-      try {
-        await reconcileCandidate(candidate, state, deps);
-      } finally {
-        deps.settlePluginLoad(candidate.pluginId);
-        if (priorityPluginIds.includes(candidate.pluginId)) {
-          pendingPriority -= 1;
-          if (pendingPriority === 0) priorityLoaded();
+      if (state.discarded) return;
+      if (index === backgroundConcurrency - 1) {
+        if (largest !== undefined) prefetch(largest);
+        for (const next of background.slice(index + 1, index + 1 + lookAhead)) {
+          prefetch(next);
         }
+      } else if (index >= backgroundConcurrency) {
+        const next = background[index + lookAhead];
+        if (next !== undefined) prefetch(next);
       }
+      await reconcile(candidate, false);
     },
   );
 }
@@ -866,7 +886,7 @@ function startRestoredLazyParts(
   parts: readonly RestoredLazyPart[],
   pluginId: string,
   registrations: ReturnType<typeof collectPluginAppRegistrations>,
-): Promise<void> | null {
+): { hasVisiblePart: boolean; pageReady: Promise<void> | null } {
   const pageComponents: unknown[] = [];
   const shownComponents: unknown[] = [];
   for (const part of parts) {
@@ -875,20 +895,26 @@ function startRestoredLazyParts(
   }
   void loadLazyComponents(shownComponents);
   const loading = loadLazyComponents(pageComponents);
-  if (loading === null) return null;
+  const hasVisiblePart =
+    pageComponents.length > 0 || shownComponents.length > 0;
+  if (loading === null) return { hasVisiblePart, pageReady: null };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    loading,
-    new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, ORDERED_REVEAL_BOUND_MS);
-    }),
-  ]).finally(() => clearTimeout(timer));
+  return {
+    hasVisiblePart,
+    pageReady: Promise.race([
+      loading,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ORDERED_REVEAL_BOUND_MS);
+      }),
+    ]).finally(() => clearTimeout(timer)),
+  };
 }
 
 async function reconcileCandidate(
   candidate: PluginFrontendCandidate,
   state: PluginFrontendReconcileState,
   deps: PluginFrontendReconcileDeps,
+  priority: boolean,
 ): Promise<void> {
   const pluginId = candidate.pluginId;
   if (isCandidateApplied(candidate, state)) return;
@@ -918,10 +944,13 @@ async function reconcileCandidate(
         warn: deps.warn,
       },
     );
-  if (candidate.bundle.cssUrl !== null)
+  const restoresNamedPart = deps
+    .restoredLazyParts()
+    .some((part) => namesPlugin(part, pluginId));
+  if (candidate.bundle.cssUrl !== null && (priority || restoresNamedPart)) {
     deps.prefetchCss(candidate.bundle.cssUrl);
-  const restoredParts = deps.restoredLazyParts();
-  if (restoredParts.some((part) => namesPlugin(part, pluginId))) {
+  }
+  if (restoresNamedPart) {
     for (const url of candidate.bundle.lazyChunkUrls) deps.prefetchModule(url);
   }
   let record = await importAttempt();
@@ -995,18 +1024,33 @@ async function reconcileCandidate(
     return;
   }
 
-  const restoredPage = startRestoredLazyParts(
-    restoredParts,
+  if (state.discarded) return;
+  const { hasVisiblePart, pageReady } = startRestoredLazyParts(
+    deps.restoredLazyParts(),
     pluginId,
     collected,
   );
   const generation = (state.generationByPluginId.get(pluginId) ?? 0) + 1;
   state.generationByPluginId.set(pluginId, generation);
-  await applyCssBeforePublish(pluginId, candidate.bundle.cssUrl, deps);
-  if (restoredPage !== null) await restoredPage;
-  const replacesActiveGeneration = state.activeGenerations.has(pluginId);
   const cssRelease =
     collected.contentScripts.length > 0 ? deps.retainCss(pluginId) : null;
+  try {
+    await applyCssBeforePublish(
+      pluginId,
+      candidate.bundle.cssUrl,
+      deps,
+      !priority && !hasVisiblePart && cssRelease === null,
+    );
+    if (pageReady !== null) await pageReady;
+  } catch (error) {
+    cssRelease?.();
+    throw error;
+  }
+  if (state.discarded) {
+    cssRelease?.();
+    return;
+  }
+  const replacesActiveGeneration = state.activeGenerations.has(pluginId);
   const disposeFailures = await deactivateCommittedGeneration(
     pluginId,
     state,
@@ -1033,11 +1077,7 @@ async function reconcileCandidate(
   state.pendingStatusOwners.delete(pluginId);
   if (state.discarded) {
     if (activationResult.ok) {
-      await runContentScriptDisposers(
-        pluginId,
-        activationResult.activation,
-        deps,
-      );
+      await disposeGeneration(pluginId, activationResult.activation, deps);
     }
     return;
   }

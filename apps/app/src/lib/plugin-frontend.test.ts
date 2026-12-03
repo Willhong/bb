@@ -19,6 +19,7 @@ import {
 } from "./plugin-sdk-app-impl";
 import { settleLazyModules } from "@/test/lazy-modules";
 import { pluginRuntimeGroupsFor } from "./plugin-runtime-groups";
+import * as splitPrefetch from "./split-prefetch";
 
 function candidate(
   pluginId: string,
@@ -207,32 +208,43 @@ describe("installPluginRuntime", () => {
 });
 
 describe("split plugin bundles", () => {
-  it("preloads the entry's static chunks with it and keeps lazy chunks off the load path", async () => {
-    const shared = "/api/v1/plugin-app-assets/0123456789abcdef/chunks/chunk-A.js";
+  it("preloads static chunks with the entry and skips idle warming of lazy chunks and runtime slots", async () => {
+    const shared =
+      "/api/v1/plugin-app-assets/0123456789abcdef/chunks/chunk-A.js";
     const lazySurface =
       "/api/v1/plugin-app-assets/0123456789abcdef/chunks/DiffTab-B.js";
     const events: string[] = [];
-    const prefetchModule = vi.fn((url: string) => events.push(`prefetch ${url}`));
+    const prefetchModule = vi.fn((url: string) =>
+      events.push(`prefetch ${url}`),
+    );
     const importModule = vi.fn(async (url: string) => {
       events.push(`import ${url}`);
       return { default: {} };
     });
 
-    const record = await loadPluginFrontend(
-      candidate("split", {
-        jsUrl: "/api/v1/plugin-app-assets/0123456789abcdef/app.js",
-        staticChunkUrls: [shared],
-        lazyChunkUrls: [lazySurface],
-        lazyRuntimeSlots: ["pierreDiffs"],
-      }),
-      { importModule, prefetchModule, warn: vi.fn() },
-    );
+    const queueSplitPreload = vi
+      .spyOn(splitPrefetch, "queueSplitPreload")
+      .mockImplementation(() => {});
+    try {
+      const record = await loadPluginFrontend(
+        candidate("split", {
+          jsUrl: "/api/v1/plugin-app-assets/0123456789abcdef/app.js",
+          staticChunkUrls: [shared],
+          lazyChunkUrls: [lazySurface],
+          lazyRuntimeSlots: ["pierreDiffs"],
+        }),
+        { importModule, prefetchModule, warn: vi.fn() },
+      );
 
-    expect(record.status).toBe("loaded");
-    expect(events).toEqual([
-      `prefetch ${shared}`,
-      "import /api/v1/plugin-app-assets/0123456789abcdef/app.js",
-    ]);
+      expect(record.status).toBe("loaded");
+      expect(events).toEqual([
+        `prefetch ${shared}`,
+        "import /api/v1/plugin-app-assets/0123456789abcdef/app.js",
+      ]);
+      expect(queueSplitPreload).not.toHaveBeenCalled();
+    } finally {
+      queueSplitPreload.mockRestore();
+    }
   });
 
   it("has a host loader for every slot the build loads on demand", () => {
@@ -242,12 +254,20 @@ describe("split plugin bundles", () => {
   });
 
   it("gives a chunk's shim the host slot it needs when the chunk first loads", async () => {
-    const runtime = installPluginRuntime() as unknown as Record<string, unknown>;
-    const saved = { pierreDiffs: runtime.pierreDiffs, pierreDiffsReact: runtime.pierreDiffsReact };
+    const runtime = installPluginRuntime() as unknown as Record<
+      string,
+      unknown
+    >;
+    const saved = {
+      pierreDiffs: runtime.pierreDiffs,
+      pierreDiffsReact: runtime.pierreDiffsReact,
+    };
     delete runtime.pierreDiffs;
     delete runtime.pierreDiffsReact;
     try {
-      await settleLazyModules(installPluginRuntime().loadRuntimeSlot("pierreDiffs"));
+      await settleLazyModules(
+        installPluginRuntime().loadRuntimeSlot("pierreDiffs"),
+      );
       expect(runtime.pierreDiffs).toBe(await import("@pierre/diffs"));
       expect(runtime.pierreDiffsReact).toBeDefined();
     } finally {

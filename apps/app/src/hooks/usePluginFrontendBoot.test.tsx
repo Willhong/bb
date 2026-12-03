@@ -4,16 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appQueryClient } from "@/lib/app-query-client";
 import { pluginListQueryOptions } from "@/hooks/queries/plugin-settings-queries";
 import { makeInstalledPlugin } from "@/test/fixtures/plugins";
+import { bootPluginFrontends as bootRealPluginFrontends } from "@/lib/plugin-frontend";
 import {
   markPluginFrontendBootStarted,
   markPluginFrontendsSettled,
   resetPluginFrontendBootStateForTest,
   usePluginFrontendsSettled,
 } from "@/lib/plugin-frontend-boot-state";
-import {
-  markScreenPainted,
-  resetScreenPaintForTest,
-} from "@/lib/screen-paint";
+import { markScreenPainted, resetScreenPaintForTest } from "@/lib/screen-paint";
 
 const mocks = vi.hoisted(() => ({
   bootPluginFrontends: vi.fn(async () => {}),
@@ -22,7 +20,8 @@ const mocks = vi.hoisted(() => ({
   systemConfigData: undefined as unknown,
 }));
 
-vi.mock("@/lib/split-prefetch", () => ({
+vi.mock("@/lib/split-prefetch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/split-prefetch")>()),
   holdSplitPreloads: () => mocks.releaseSplitPreloads,
 }));
 
@@ -60,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   appQueryClient.clear();
+  vi.unstubAllGlobals();
   document.head
     .querySelectorAll(
       'link[rel="modulepreload"], link[data-bb-plugin-css-prefetch]',
@@ -143,6 +143,37 @@ describe("usePluginFrontendBoot", () => {
     expect(mocks.bootPluginFrontends).toHaveBeenCalledTimes(1);
     expect(fetchList).toHaveBeenCalledTimes(1);
     fetchList.mockRestore();
+  });
+
+  it("reuses the hook's plugin list request when config arrives after the query becomes stale", async () => {
+    mocks.systemConfigData = undefined;
+    mocks.bootPluginFrontends.mockImplementation(bootRealPluginFrontends);
+    const options = pluginListQueryOptions({ enabled: true });
+    appQueryClient.removeQueries({ queryKey: options.queryKey });
+    const fetchPlugins = vi.fn(async (_input: RequestInfo | URL) =>
+      Response.json({ plugins: [] }),
+    );
+    vi.stubGlobal("fetch", fetchPlugins);
+    window.history.replaceState(null, "", "/plugins/tasks/board");
+    const { rerender } = renderHook(() => usePluginFrontendBoot());
+    await flushMicrotasks();
+    expect(fetchPlugins).toHaveBeenCalledTimes(1);
+    expect(String(fetchPlugins.mock.calls[0]?.[0])).toMatch(
+      /\/api\/v1\/plugins(?:\?|$)/,
+    );
+    expect(appQueryClient.getQueryData(options.queryKey)).toEqual([]);
+
+    await appQueryClient.invalidateQueries({
+      queryKey: options.queryKey,
+      refetchType: "none",
+    });
+    mocks.systemConfigData = {};
+    rerender();
+    await act(async () => {
+      await mocks.bootPluginFrontends.mock.results[0]?.value;
+    });
+    expect(mocks.bootPluginFrontends).toHaveBeenCalledTimes(1);
+    expect(fetchPlugins).toHaveBeenCalledTimes(1);
   });
 
   it("settles after the floor even when system config never resolves", () => {

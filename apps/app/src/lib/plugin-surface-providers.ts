@@ -1,8 +1,13 @@
 import { useEffect } from "react";
 import { z } from "zod";
+import { COMPACT_VIEWPORT_QUERY } from "@bb/shared-ui/hooks/use-compact-viewport";
+import { getMediaQuerySnapshot } from "@bb/shared-ui/hooks/use-media-query";
 import { createLastKnownCache } from "@/lib/last-known-cache";
 import { usePluginFrontendBootComplete } from "@/lib/plugin-frontend-boot-state";
-import { getRouteOwnerPluginId } from "@/lib/route-paths";
+import {
+  getRouteOwnerPluginId,
+  getThreadRouteThreadId,
+} from "@/lib/route-paths";
 
 const PLUGIN_SURFACES = [
   "composer",
@@ -12,6 +17,11 @@ const PLUGIN_SURFACES = [
 ] as const;
 
 export type PluginSurface = (typeof PLUGIN_SURFACES)[number];
+
+const SIDEBAR_HIDDEN_ON_COMPACT_THREAD_SURFACES = new Set<PluginSurface>([
+  "thread-list",
+  "sidebar-navigation",
+]);
 
 const DEFAULT_SURFACE_PROVIDERS: Record<PluginSurface, string | null> = {
   composer: "bb--composer",
@@ -26,8 +36,15 @@ const surfaceProviderCache = createLastKnownCache({
   schema: z.object({ pluginId: z.string().min(1).nullable() }),
 });
 
-export function expectedSurfaceProviderIds(): string[] {
+export function expectedSurfaceProviderIds(options?: {
+  omitSidebarSurfaces?: boolean;
+}): string[] {
   const ids = PLUGIN_SURFACES.flatMap((surface) => {
+    if (
+      options?.omitSidebarSurfaces &&
+      SIDEBAR_HIDDEN_ON_COMPACT_THREAD_SURFACES.has(surface)
+    )
+      return [];
     const remembered = surfaceProviderCache.read(
       surfaceProviderCache.key(surface),
     );
@@ -42,10 +59,13 @@ export function expectedSurfaceProviderIds(): string[] {
 
 export function frontendPriorityPluginIds(pathname: string): string[] {
   const routePluginId = getRouteOwnerPluginId(pathname);
+  const omitSidebarSurfaces =
+    getThreadRouteThreadId(pathname) !== null &&
+    getMediaQuerySnapshot(COMPACT_VIEWPORT_QUERY);
   return [
     ...new Set([
       ...(routePluginId === null ? [] : [routePluginId]),
-      ...expectedSurfaceProviderIds(),
+      ...expectedSurfaceProviderIds({ omitSidebarSurfaces }),
     ]),
   ];
 }
