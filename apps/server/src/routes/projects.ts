@@ -133,6 +133,7 @@ import {
   resolveProjectWorkspaceTarget,
 } from "../services/projects/project-workspace.js";
 import {
+  acceptsGzipEncoding,
   createSidebarBootstrapCache,
   sidebarETagMatches,
 } from "./sidebar-bootstrap-cache.js";
@@ -507,14 +508,21 @@ export function registerProjectRoutes(app: Hono, deps: AppDeps): void {
     buildSidebarBootstrapResponse(deps, query, now),
   );
   get(routes.sidebarBootstrap, (context, query) => {
-    const { json, etag } = readSidebarBootstrap(query);
-    context.header("ETag", etag);
-    context.header("Cache-Control", "private, no-cache");
-    context.header("Vary", "Accept-Encoding", { append: true });
+    const { json, etag, getGzip } = readSidebarBootstrap(query);
+    const headers = new Headers({
+      ETag: etag,
+      "Cache-Control": "private, no-cache",
+      Vary: "Accept-Encoding",
+    });
     if (sidebarETagMatches(context.req.header("If-None-Match"), etag)) {
-      return context.body(null, 304);
+      return new Response(null, { status: 304, headers });
     }
-    return context.body(json, 200, { "Content-Type": "application/json" });
+    headers.set("Content-Type", "application/json; charset=UTF-8");
+    if (acceptsGzipEncoding(context.req.header("Accept-Encoding"))) {
+      headers.set("Content-Encoding", "gzip");
+      return new Response(getGzip(), { status: 200, headers });
+    }
+    return new Response(json, { status: 200, headers });
   });
 
   post(routes.create, async (context, payload) => {

@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { listLatestClosedSessionsForHosts } from "@bb/db";
 import type {
   SidebarBootstrapQuery,
   SidebarBootstrapResponse,
 } from "@bb/server-contract";
+import { rankAcceptedAssetEncodings } from "../asset-content-encoding.js";
 import { HOST_RECONNECT_GRACE_MS } from "../constants.js";
 import { isHostDisconnectHidden } from "../services/hosts/host-disconnect-display.js";
 import type { AppDeps } from "../types.js";
@@ -14,9 +16,16 @@ interface CachedSidebarBootstrap {
   hostSessions: ReadonlyMap<string, string | null>;
   providerRevision: number;
   databaseRevision: string;
+  snapshot: SidebarBootstrapSnapshot;
+}
+
+interface SidebarBootstrapSnapshot {
   json: string;
   etag: string;
+  getGzip(): Uint8Array<ArrayBuffer>;
 }
+
+const GZIP_ENCODING = [{ encoding: "gzip" }];
 
 export function createSidebarBootstrapCache(
   deps: Pick<AppDeps, "db" | "hub" | "providerRegistry">,
@@ -81,12 +90,18 @@ export function createSidebarBootstrapCache(
           deps.hub.getDaemonSessionIdForHost(hostId) === sessionId,
       )
     ) {
-      return cached;
+      return cached.snapshot;
     }
 
     const { response, hostSessions, expiresAt } = readSnapshot(now, query);
     const json = JSON.stringify(response);
     const etag = `W/"${createHash("sha256").update(json).digest("hex")}"`;
+    let gzip: Uint8Array<ArrayBuffer> | undefined;
+    const snapshot: SidebarBootstrapSnapshot = {
+      json,
+      etag,
+      getGzip: () => (gzip ??= gzipSync(Buffer.from(json, "utf8"))),
+    };
     if (!inTransaction && revision !== undefined) {
       if (!cachedByQuery.has(key) && cachedByQuery.size >= 8) {
         cachedByQuery.clear();
@@ -97,12 +112,15 @@ export function createSidebarBootstrapCache(
         databaseRevision: revision,
         providerRevision,
         hostSessions,
-        json,
-        etag,
+        snapshot,
       });
     }
-    return { json, etag };
+    return snapshot;
   };
+}
+
+export function acceptsGzipEncoding(header: string | undefined): boolean {
+  return rankAcceptedAssetEncodings(header, GZIP_ENCODING).length > 0;
 }
 
 export function sidebarETagMatches(
