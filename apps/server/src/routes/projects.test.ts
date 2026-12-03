@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import {
   closeSession,
   createConnection,
@@ -35,6 +35,8 @@ import { withTestHarness } from "../../test/helpers/test-app.js";
 import { HOST_RECONNECT_GRACE_MS } from "../constants.js";
 import { registerProjectRoutes } from "./projects.js";
 
+vi.mock("node:zlib", { spy: true });
+
 const sidebarPath = "/api/v1/sidebar-bootstrap";
 
 function responseETag(response: Response): string {
@@ -44,7 +46,7 @@ function responseETag(response: Response): string {
 }
 
 describe("sidebar bootstrap caching", () => {
-  it("revalidates compressed and identity JSON with weak comparison and lists of ETags", async () => {
+  it("compresses each sidebar snapshot on demand and revalidates both representations", async () => {
     await withTestHarness(async ({ app, deps }) => {
       const host = seedHost(deps);
       const { project } = seedProjectWithSource(deps, { hostId: host.id });
@@ -53,6 +55,8 @@ describe("sidebar bootstrap caching", () => {
         title: "Release ".repeat(256),
       });
 
+      const gzip = vi.mocked(gzipSync);
+      gzip.mockClear();
       const initial = await app.request(sidebarPath);
       expect(initial.status).toBe(200);
       expect(initial.headers.get("cache-control")).toBe("private, no-cache");
@@ -60,19 +64,17 @@ describe("sidebar bootstrap caching", () => {
       expect(initial.headers.get("content-type")).toMatch(
         /^application\/json\b/,
       );
+      expect(initial.headers.has("content-encoding")).toBe(false);
       const etag = responseETag(initial);
       const json = await initial.text();
       sidebarBootstrapResponseSchema.parse(JSON.parse(json));
 
-      const compressed = await app.request(sidebarPath, {
-        headers: { "accept-encoding": "gzip" },
+      const excluded = await app.request(sidebarPath, {
+        headers: { "accept-encoding": "gzip;q=0" },
       });
-      expect(compressed.status).toBe(200);
-      expect(compressed.headers.get("etag")).toBe(etag);
-      expect(compressed.headers.get("content-encoding")).toBe("gzip");
-      expect(
-        gunzipSync(Buffer.from(await compressed.arrayBuffer())).toString(),
-      ).toBe(json);
+      expect(excluded.status).toBe(200);
+      expect(excluded.headers.has("content-encoding")).toBe(false);
+      expect(await excluded.text()).toBe(json);
 
       for (const validator of [
         etag,
@@ -89,6 +91,30 @@ describe("sidebar bootstrap caching", () => {
         expect(warm.headers.has("content-encoding")).toBe(false);
         expect(await warm.text()).toBe("");
       }
+      expect(gzip).not.toHaveBeenCalled();
+
+      const compressed = await app.request(sidebarPath, {
+        headers: { "accept-encoding": "gzip" },
+      });
+      expect(compressed.status).toBe(200);
+      expect(compressed.headers.get("etag")).toBe(etag);
+      expect(compressed.headers.get("cache-control")).toBe("private, no-cache");
+      expect(compressed.headers.get("vary")).toMatch(/\bAccept-Encoding\b/i);
+      expect(compressed.headers.get("content-encoding")).toBe("gzip");
+      const bytes = Buffer.from(await compressed.arrayBuffer());
+      expect(gunzipSync(bytes).toString()).toBe(json);
+      expect(gzip).toHaveBeenCalledTimes(1);
+
+      const repeated = await app.request(sidebarPath, {
+        headers: { "accept-encoding": "GZip;q=0.5" },
+      });
+      expect(repeated.status).toBe(200);
+      expect(repeated.headers.get("etag")).toBe(etag);
+      expect(repeated.headers.get("content-encoding")).toBe("gzip");
+      expect(Buffer.from(await repeated.arrayBuffer()).equals(bytes)).toBe(
+        true,
+      );
+      expect(gzip).toHaveBeenCalledTimes(1);
 
       const mismatch = await app.request(sidebarPath, {
         headers: { "if-none-match": 'W/"other,tag", "different"' },

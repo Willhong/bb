@@ -1,4 +1,8 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  queryOptions,
+  replaceEqualDeep,
+  useQuery,
+} from "@tanstack/react-query";
 import { useCallback } from "react";
 import { PERSONAL_PROJECT_ID, type ThreadListEntry } from "@bb/domain";
 import {
@@ -28,30 +32,93 @@ import {
   writeCachedSidebarBootstrap,
 } from "@/lib/sidebar-bootstrap-cache";
 
-function fetchSidebarNavigation(
+interface SidebarBootstrapRevalidation {
+  etag: string;
+  response: SidebarBootstrapResponse;
+}
+
+const lastSidebarBootstraps = new Map<string, SidebarBootstrapRevalidation>();
+
+export function resetSidebarNavigationRevalidationForTest(): void {
+  lastSidebarBootstraps.clear();
+}
+
+function sidebarBootstrapRevalidationKey(
+  query: { view: "compact"; limit?: string; attention?: "ids" } | undefined,
+): string {
+  if (!query) return "full";
+  return `compact|${query.limit ?? ""}|${query.attention ?? ""}`;
+}
+
+function sidebarBootstrapQuery(compact: boolean, limit: number) {
+  return compact
+    ? {
+        view: "compact" as const,
+        ...(limit === DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT
+          ? {}
+          : { limit: String(limit) }),
+        ...(typeof window !== "undefined" &&
+        window.bbDesktop?.setAttentionThreads !== undefined
+          ? { attention: "ids" as const }
+          : {}),
+      }
+    : undefined;
+}
+
+function lastSidebarBootstrapResponse(
+  compact: boolean,
+  limit: number,
+): SidebarBootstrapResponse | undefined {
+  return lastSidebarBootstraps.get(
+    sidebarBootstrapRevalidationKey(sidebarBootstrapQuery(compact, limit)),
+  )?.response;
+}
+
+async function fetchSidebarNavigation(
   signal?: AbortSignal,
   compact = false,
   limit = DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT,
 ): Promise<SidebarBootstrapResponse> {
-  return request<SidebarBootstrapResponse>(
-    apiClient["sidebar-bootstrap"].$get(
-      compact
-        ? {
-            query: {
-              view: "compact",
-              ...(limit === DEFAULT_SIDEBAR_THREAD_PAGE_LIMIT
-                ? {}
-                : { limit: String(limit) }),
-              ...(typeof window !== "undefined" &&
-              window.bbDesktop?.setAttentionThreads !== undefined
-                ? { attention: "ids" }
-                : {}),
-            },
-          }
-        : undefined,
-      { init: { cache: "no-cache", signal } },
-    ),
+  const query = sidebarBootstrapQuery(compact, limit);
+  const key = sidebarBootstrapRevalidationKey(query);
+  const previous = lastSidebarBootstraps.get(key) ?? null;
+  const res: Response = await apiClient["sidebar-bootstrap"].$get(
+    query ? { query } : undefined,
+    {
+      headers: previous ? { "If-None-Match": previous.etag } : undefined,
+      init: { cache: "no-cache", signal },
+    },
   );
+  if (res?.status === 304 && previous !== null) {
+    return previous.response;
+  }
+
+  const etag = res?.ok ? (res.headers?.get("etag") ?? null) : null;
+  if (etag !== null && previous?.etag === etag) {
+    void res.body?.cancel?.().catch(() => {});
+    return previous.response;
+  }
+
+  const response = await request<SidebarBootstrapResponse>(
+    Promise.resolve(res),
+  );
+  signal?.throwIfAborted();
+  if (etag === null) lastSidebarBootstraps.delete(key);
+  else lastSidebarBootstraps.set(key, { etag, response });
+  return response;
+}
+
+function shareSidebarNavigationData(
+  previous: unknown,
+  incoming: unknown,
+): unknown {
+  for (const bootstrap of lastSidebarBootstraps.values()) {
+    if (bootstrap.response === incoming) {
+      bootstrap.response = replaceEqualDeep(previous, bootstrap.response);
+      return bootstrap.response;
+    }
+  }
+  return replaceEqualDeep(previous, incoming);
 }
 
 interface SidebarNavigationOptions extends QueryOptions {
@@ -80,11 +147,15 @@ export function useSidebarNavigation(options?: SidebarNavigationOptions) {
         ? compactSidebarNavigationQueryKey(limit)
         : sidebarNavigationQueryKey(),
     queryFn: async ({ signal }) => {
+      const previousResponse = lastSidebarBootstrapResponse(compact, limit);
       const response = await fetchSidebarNavigation(signal, compact, limit);
-      if (!compact) writeCachedSidebarBootstrap(response);
-      else if (replayCompact) writeCachedCompactSidebarBootstrap(response);
+      if (response !== previousResponse) {
+        if (!compact) writeCachedSidebarBootstrap(response);
+        else if (replayCompact) writeCachedCompactSidebarBootstrap(response);
+      }
       return response;
     },
+    structuralSharing: shareSidebarNavigationData,
     enabled,
     ...REALTIME_OWNED_STATIC_CACHE_QUERY_POLICY,
     placeholderData: () => {
@@ -121,6 +192,7 @@ export function sidebarNavigationThreadSelectionQueryOptions<T>(
   return queryOptions<SidebarBootstrapResponse, Error, T>({
     queryKey: sidebarNavigationQueryKey(),
     queryFn: ({ signal }) => fetchSidebarNavigation(signal),
+    structuralSharing: shareSidebarNavigationData,
     ...REALTIME_OWNED_STATIC_CACHE_QUERY_POLICY,
     enabled: false,
     select: selectFromNavigation,
