@@ -1,4 +1,5 @@
 import { hostToolchain, execPortableFile } from "@bb/process-utils";
+import { readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 import semverCompare from "semver/functions/compare.js";
 import semverValid from "semver/functions/valid.js";
@@ -164,18 +165,62 @@ function pathIsInside(child: string, parent: string): boolean {
   );
 }
 
+const MAX_SYMLINK_HOPS = 16;
+
+function symlinkChain(executablePath: string): string[] {
+  const chain = [path.resolve(executablePath)];
+  for (let hop = 0; hop < MAX_SYMLINK_HOPS; hop += 1) {
+    const current = chain[chain.length - 1]!;
+    let target: string;
+    try {
+      target = readlinkSync(current);
+    } catch {
+      break;
+    }
+    chain.push(path.resolve(path.dirname(current), target));
+  }
+  return chain;
+}
+
+function realPathOrSelf(value: string): string {
+  try {
+    return realpathSync(value);
+  } catch {
+    return path.resolve(value);
+  }
+}
+
+function withRealDirectory(value: string): string {
+  return path.join(realPathOrSelf(path.dirname(value)), path.basename(value));
+}
+
+function npmGlobalRoots(npmBin: string): string[] {
+  const bins = [path.resolve(npmBin), realPathOrSelf(npmBin)];
+  const packageRoots = bins.map((bin) =>
+    process.platform === "win32"
+      ? path.join(bin, "node_modules")
+      : path.join(path.dirname(bin), "lib", "node_modules"),
+  );
+  return [...new Set([...bins, ...packageRoots.map(realPathOrSelf)])];
+}
+
 export function npmGlobalInstallSource(args: {
   installed: boolean;
   executablePath: string | null;
   npmBin: string | null;
 }): ProviderInstallationSource {
-  return !args.installed
-    ? "notInstalled"
-    : args.executablePath !== null &&
-        args.npmBin !== null &&
-        pathIsInside(args.executablePath, args.npmBin)
-      ? "npmGlobal"
-      : "external";
+  if (!args.installed) return "notInstalled";
+  if (args.executablePath === null || args.npmBin === null) return "external";
+  const roots = npmGlobalRoots(args.npmBin);
+  const candidates = symlinkChain(args.executablePath).flatMap((hop) => [
+    hop,
+    withRealDirectory(hop),
+  ]);
+  return candidates.some((candidate) =>
+    roots.some((root) => pathIsInside(candidate, root)),
+  )
+    ? "npmGlobal"
+    : "external";
 }
 
 export function installationVerification(

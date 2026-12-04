@@ -1,4 +1,11 @@
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +21,16 @@ import {
   versionFrom,
 } from "./provider-maintenance-kit.js";
 
-afterEach(() => vi.unstubAllEnvs());
+const temporaryDirectories: string[] = [];
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(
+    temporaryDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { force: true, recursive: true })),
+  );
+});
 
 describe("provider maintenance kit", () => {
   it("reads a CLI version through a native launcher after closing stdin", async () => {
@@ -237,6 +253,59 @@ describe("provider maintenance kit", () => {
       }),
     ).toBe("notInstalled");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "follows a PATH symlink into npm's global install before deciding the source",
+    async () => {
+      const root = await mkdtemp(path.join(tmpdir(), "bb-npm-symlink-"));
+      temporaryDirectories.push(root);
+      const prefix = path.join(root, "opt", "node");
+      const npmBin = path.join(prefix, "bin");
+      const packageBin = path.join(
+        prefix,
+        "lib",
+        "node_modules",
+        "@openai",
+        "codex",
+        "bin",
+      );
+      const localBin = path.join(root, ".local", "bin");
+      const elsewhere = path.join(root, "elsewhere");
+      await Promise.all(
+        [npmBin, packageBin, localBin, elsewhere].map((directory) =>
+          mkdir(directory, { recursive: true }),
+        ),
+      );
+      const entrypoint = path.join(packageBin, "codex.js");
+      await writeFile(entrypoint, "");
+      await writeFile(path.join(elsewhere, "codex"), "");
+      await symlink(
+        path.relative(npmBin, entrypoint),
+        path.join(npmBin, "codex"),
+      );
+      await symlink(path.join(npmBin, "codex"), path.join(localBin, "codex"));
+      await symlink(entrypoint, path.join(localBin, "codex-direct"));
+      await symlink(
+        path.join(elsewhere, "codex"),
+        path.join(localBin, "codex-other"),
+      );
+      await symlink(npmBin, path.join(root, "npm-bin-link"));
+
+      const sourceOf = (executable: string, bin = npmBin) =>
+        npmGlobalInstallSource({
+          installed: true,
+          executablePath: path.join(localBin, executable),
+          npmBin: bin,
+        });
+
+      expect(sourceOf("codex")).toBe("npmGlobal");
+      expect(sourceOf("codex-direct")).toBe("npmGlobal");
+      expect(sourceOf("codex", path.join(root, "npm-bin-link"))).toBe(
+        "npmGlobal",
+      );
+      expect(sourceOf("codex-other")).toBe("external");
+    },
+  );
 
   it("verifies an update against the latest version, or a change when the registry was unreachable", () => {
     expect(
