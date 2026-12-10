@@ -100,6 +100,7 @@ describe("useCommandSuggestions", () => {
             origin: "user",
             description: null,
             argumentHint: null,
+            submitOnSelect: false,
           },
         ],
       });
@@ -108,9 +109,9 @@ describe("useCommandSuggestions", () => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(0);
       });
-      expect(first.result.current.suggestions.map(({ name }) => name)).toEqual(
-        ["review"],
-      );
+      expect(first.result.current.suggestions.map(({ name }) => name)).toEqual([
+        "review",
+      ]);
       first.unmount();
 
       await act(async () => {
@@ -127,9 +128,9 @@ describe("useCommandSuggestions", () => {
         isLoading: false,
         isRefreshing: true,
       });
-      expect(
-        second.result.current.suggestions.map(({ name }) => name),
-      ).toEqual(["review"]);
+      expect(second.result.current.suggestions.map(({ name }) => name)).toEqual(
+        ["review"],
+      );
     } finally {
       vi.useRealTimers();
     }
