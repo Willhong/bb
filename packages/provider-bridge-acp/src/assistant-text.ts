@@ -82,7 +82,6 @@ export async function completeAcpText(
   try {
     signal.throwIfAborted();
     await requestAcpInitialize(connection, {
-      parameterizedModelPicker: false,
       fsAccess: false,
     });
     const session = await connection.request({

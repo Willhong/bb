@@ -1,15 +1,23 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router-dom";
 import { RouteNavigationProvider } from "@/components/ui/app-route-anchor";
 import { ThreadTimelineNavigationProvider } from "@/components/thread/timeline/ThreadTimelineNavigationContext";
 import { USER_MESSAGE_CHAR_CAP } from "@bb/client-core";
+import { createQueryClientTestHarness } from "@/test/queryClientTestHarness";
 import { PluginMarkdown } from "./PluginMarkdown";
 
 function renderMessage(role: "user" | "assistant", text: string) {
   const openFile = vi.fn();
+  const { wrapper } = createQueryClientTestHarness();
   const view = render(
     <MemoryRouter>
       <RouteNavigationProvider>
@@ -34,6 +42,7 @@ function renderMessage(role: "user" | "assistant", text: string) {
         </ThreadTimelineNavigationProvider>
       </RouteNavigationProvider>
     </MemoryRouter>,
+    { wrapper },
   );
   return { ...view, openFile };
 }
@@ -41,6 +50,7 @@ function renderMessage(role: "user" | "assistant", text: string) {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("plugin-owned messages in native chat rows", () => {
@@ -59,14 +69,15 @@ describe("plugin-owned messages in native chat rows", () => {
     expect(container.querySelectorAll("a[href*='/threads/']")).toHaveLength(0);
   });
 
-  it("renders assistant Markdown with native copy and no thread operations", () => {
-    const { container } = renderMessage(
-      "assistant",
-      "**A clear answer**\n\n- First result\n- Second result",
-    );
+  it("copies the original assistant Markdown without exposing thread operations", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const source = "**A clear answer**\n\n- First result\n- Second result";
+    const { container } = renderMessage("assistant", source);
     expect(screen.getByText("A clear answer").tagName).toBe("STRONG");
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "Copy message" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(source));
     expect(screen.queryByRole("button", { name: "Fork" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
     expect(container.querySelector("time")).toBeNull();

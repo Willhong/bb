@@ -762,11 +762,11 @@ describe("public project command typeahead route", () => {
         await pushed;
         expect(stub.liveRequests).toHaveLength(2);
         expect(await listNames()).toEqual([
+          "added-skill",
           "clear",
           "compact",
           "loop",
           "review",
-          "added-skill",
         ]);
         expect(stub.liveRequests).toHaveLength(2);
       },
