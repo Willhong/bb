@@ -330,46 +330,60 @@ afterEach(() => {
 
 await ModelReasoningMenu.preload();
 
-it("hides the stale Pi list and fetches again each time the picker opens", async () => {
-  const load = vi.mocked(sdk.system.executionOptions);
-  const provider = makeProviderInfo({ id: "pi" });
-  load.mockResolvedValueOnce(
-    executionOptions({
-      providers: [provider],
-      models: [
-        availableModel({ value: "llmhong/new", label: "New online model" }),
-      ],
-    }),
-  );
-  load.mockResolvedValueOnce(
-    executionOptions({ providers: [provider], models: [] }),
-  );
-  renderPicker({
+it("keeps loaded Pi models selectable when reopening without fetching again", async () => {
+  const { onModelChange } = renderPicker({
     selectedProviderId: "pi",
     pickerProviderOptions: [{ value: "pi", label: "Pi" }],
     providerRouting: { hostId: "host-test" },
-    modelOptions: [{ value: "llmhong/old", label: "Cached offline model" }],
+    modelOptions: [
+      { value: "llmhong/current", label: "Current model" },
+      { value: "llmhong/alternate", label: "Alternate model" },
+    ],
   });
-  const toggle = () =>
-    fireEvent.click(
-      screen.getByRole("button", { name: "Provider, model and reasoning" }),
-    );
-  toggle();
-  expect(await screen.findByText("New online model")).toBeTruthy();
-  expect(screen.queryAllByText("Cached offline model")).toHaveLength(1);
-  toggle();
-  toggle();
-  await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
-  await waitFor(() =>
-    expect(screen.queryByText("New online model")).toBeNull(),
+  const trigger = screen.getByRole("button", {
+    name: "Provider, model and reasoning",
+  });
+  fireEvent.click(trigger);
+  expect(sdk.system.executionOptions).not.toHaveBeenCalled();
+  expect(
+    await screen.findByRole("button", { name: "Alternate model" }),
+  ).toBeTruthy();
+
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("button", { name: "Alternate model" })).toBeNull();
+  fireEvent.click(trigger);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Alternate model" }),
   );
-  expect(load).toHaveBeenLastCalledWith(
+  expect(onModelChange).toHaveBeenCalledExactlyOnceWith("llmhong/alternate");
+  expect(sdk.system.executionOptions).not.toHaveBeenCalled();
+});
+
+it("loads the Pi catalog normally when switching from a different provider", async () => {
+  const load = vi.mocked(sdk.system.executionOptions);
+  load.mockResolvedValueOnce(
+    executionOptions({
+      providers: [makeProviderInfo({ id: "pi" })],
+      models: [availableModel({ value: "llmhong/pi", label: "Pi model" })],
+    }),
+  );
+  const { onModelChange } = renderPicker({
+    pickerProviderOptions: [providerOptions[0], { value: "pi", label: "Pi" }],
+    providerRouting: { hostId: "host-test" },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Provider, model and reasoning" }),
+  );
+  fireEvent.click(screen.getByTitle("Pi"));
+  fireEvent.click(await screen.findByRole("button", { name: "Pi model" }));
+  expect(onModelChange).toHaveBeenCalledExactlyOnceWith("llmhong/pi");
+  expect(load).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
       hostId: "host-test",
       providerId: "pi",
-      refreshModels: true,
     }),
   );
+  expect(load.mock.calls[0]?.[0]).not.toHaveProperty("refreshModels");
 });
 
 it("exposes unavailable provider groups with a reason and does not preview them", () => {
