@@ -36,7 +36,6 @@ import { LIST_HOVER_TRANSITION } from "@bb/shared-ui/motion";
 import { cn } from "@bb/shared-ui/lib/utils";
 import {
   prefetchSystemExecutionOptions,
-  useFreshPickerModelCatalog,
   useProviderPreviewExecutionOptions,
 } from "@/hooks/queries/system-queries";
 import { retryAuthRequiredExecutionOptions } from "@/hooks/cache-owners/system-cache-effects";
@@ -393,58 +392,40 @@ export function ModelReasoningPicker({
 
   const isPreviewing =
     previewProviderId !== null && previewProviderId !== selectedProviderId;
-  const refreshPiCatalog =
-    open &&
-    providerRouting !== undefined &&
-    !controlledProviderCatalog &&
-    activeProviderId === "pi";
-  const freshPiQuery = useFreshPickerModelCatalog({
-    ...providerRouting,
-    enabled: refreshPiCatalog,
-    providerId: "pi",
-  });
   const previewQuery = useProviderPreviewExecutionOptions({
-    enabled: isPreviewing && !refreshPiCatalog,
+    enabled: isPreviewing,
     ...providerRouting,
     providerId: isPreviewing ? previewProviderId : undefined,
   });
-  const pickerQuery = refreshPiCatalog ? freshPiQuery : previewQuery;
-  const usePickerCatalog = isPreviewing || refreshPiCatalog;
-  const previewProviders = pickerQuery.data?.providers;
+  const previewProviders = previewQuery.data?.providers;
   const previewProvider = useMemo(
     () =>
-      usePickerCatalog
+      isPreviewing
         ? previewProviders?.find((provider) => provider.id === activeProviderId)
         : undefined,
-    [activeProviderId, previewProviders, usePickerCatalog],
+    [activeProviderId, isPreviewing, previewProviders],
   );
   const previewCatalogIsVerified =
-    usePickerCatalog &&
+    isPreviewing &&
     previewProvider !== undefined &&
-    pickerQuery.data !== undefined &&
-    !pickerQuery.isPlaceholderData &&
-    !pickerQuery.isError &&
-    (!refreshPiCatalog || !pickerQuery.isFetching) &&
-    pickerQuery.data.modelLoadError === null;
+    previewQuery.data !== undefined &&
+    !previewQuery.isPlaceholderData &&
+    !previewQuery.isError &&
+    previewQuery.data.modelLoadError === null;
   const previewSelectionBlocked =
-    (refreshPiCatalog && !previewCatalogIsVerified) ||
-    (isPreviewing &&
-      (previewProvider === undefined ||
-        (requireVerifiedProviderPreview && !previewCatalogIsVerified)));
+    isPreviewing &&
+    (previewProvider === undefined ||
+      (requireVerifiedProviderPreview && !previewCatalogIsVerified));
 
   const previewSelection = useMemo(
     () =>
-      usePickerCatalog
+      isPreviewing
         ? resolveModelCatalogSelection({
-            models:
-              previewProvider && (!refreshPiCatalog || previewCatalogIsVerified)
-                ? (pickerQuery.data?.models ?? [])
-                : [],
-            selectedOnlyModels:
-              previewProvider && (!refreshPiCatalog || previewCatalogIsVerified)
-                ? (pickerQuery.data?.selectedOnlyModels ?? [])
-                : [],
-            selectedModel: isPreviewing ? "" : modelValue,
+            models: previewProvider ? (previewQuery.data?.models ?? []) : [],
+            selectedOnlyModels: previewProvider
+              ? (previewQuery.data?.selectedOnlyModels ?? [])
+              : [],
+            selectedModel: "",
             preferredReasoningLevel: reasoningValue,
             provider: previewProvider,
             catalogIsVerified: previewCatalogIsVerified,
@@ -454,14 +435,11 @@ export function ModelReasoningPicker({
     [
       formatModelLabel,
       isPreviewing,
-      modelValue,
       previewCatalogIsVerified,
       previewProvider,
-      pickerQuery.data?.models,
-      pickerQuery.data?.selectedOnlyModels,
+      previewQuery.data?.models,
+      previewQuery.data?.selectedOnlyModels,
       reasoningValue,
-      refreshPiCatalog,
-      usePickerCatalog,
     ],
   );
   const previewModelOptions = previewSelection?.modelOptions ?? modelOptions;
@@ -477,8 +455,8 @@ export function ModelReasoningPicker({
     : isPreviewing
       ? ""
       : reasoningValue;
-  const activeModelLoadError = usePickerCatalog
-    ? (pickerQuery.data?.modelLoadError ?? null)
+  const activeModelLoadError = isPreviewing
+    ? (previewQuery.data?.modelLoadError ?? null)
     : (modelLoadError ?? null);
   const handleOpenChange = (nextOpen: boolean) => {
     if (
@@ -494,10 +472,8 @@ export function ModelReasoningPicker({
     }
     setOpen(nextOpen);
   };
-  const activeModelIsLoading = usePickerCatalog
-    ? refreshPiCatalog
-      ? pickerQuery.isFetching
-      : pickerQuery.isLoading
+  const activeModelIsLoading = isPreviewing
+    ? previewQuery.isLoading
     : modelIsLoading;
   const activeProvider = providerOptions.find(
     (p) => p.value === activeProviderId,
@@ -505,8 +481,8 @@ export function ModelReasoningPicker({
   const activeProviderLabel = activeProvider?.label ?? activeProviderId;
   const activeModelLoadErrorMatches =
     activeModelLoadError?.providerId === activeProviderId;
-  const activeModelLoadFailed = usePickerCatalog
-    ? pickerQuery.isError || activeModelLoadErrorMatches
+  const activeModelLoadFailed = isPreviewing
+    ? previewQuery.isError || activeModelLoadErrorMatches
     : modelLoadFailed || activeModelLoadErrorMatches;
   const activeModelOptions = previewModelOptions;
   const activeMoreModelOptions = previewSelectionBlocked
@@ -837,9 +813,9 @@ export function ModelReasoningPicker({
     MODEL_CYCLE_COMMANDS,
     (index, { target }) => {
       if (!ownsCycleChord(target)) return false;
-      const options = (
-        handoffMode || refreshPiCatalog ? activeModelOptions : modelOptions
-      ).filter((option) => option.disabled !== true);
+      const options = (handoffMode ? activeModelOptions : modelOptions).filter(
+        (option) => option.disabled !== true,
+      );
       const value =
         handoffMode && isPreviewing
           ? (previewSelection?.selectedModel ?? "")
