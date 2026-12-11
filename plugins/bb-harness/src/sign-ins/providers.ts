@@ -48,6 +48,7 @@ import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
 
 import { ACCOUNT_POOL_PROVIDERS } from "./account-pool.js";
+import { LITELLM_PROVIDER } from "./litellm.js";
 
 registerBunOAuthFlows();
 
@@ -59,6 +60,7 @@ const PI_GOOGLE_AI_ULTRA_CLIENT: GoogleAiUltraClient = {
 
 const FEATURED = [
   ...ACCOUNT_POOL_PROVIDERS,
+  LITELLM_PROVIDER,
   "anthropic",
   "openai",
   "openai-codex",

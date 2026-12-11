@@ -149,6 +149,7 @@ export interface SignInFlowsArgs {
   agentName: string;
   now?: () => number;
   single?: (providerId: string) => boolean;
+  checkKey?: (providerId: string, key: string) => Promise<string | null>;
 }
 
 export function createSignInFlows(args: SignInFlowsArgs): SignInFlows {
@@ -524,6 +525,10 @@ export function createSignInFlows(args: SignInFlowsArgs): SignInFlows {
       const trimmed = key.trim();
       if (trimmed === "") {
         throw new SignInError("invalid", "A key is needed.");
+      }
+      const refused = await args.checkKey?.(from.id, trimmed);
+      if (refused !== undefined && refused !== null) {
+        throw new SignInError("invalid", refused);
       }
       const before = running.get(from.id);
       if (before !== undefined) {

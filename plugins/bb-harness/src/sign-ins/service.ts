@@ -26,6 +26,7 @@ import {
   type AccountPool,
 } from "./account-pool.js";
 import { accountLabel, providerOfAccount } from "./accounts.js";
+import { createLiteLLM, LITELLM_PROVIDER, LITELLM_URL_ENV } from "./litellm.js";
 import { STAND_IN_ENV, standInProviders } from "./stand-in.js";
 import { createSignInStore, type SignInStore } from "./store.js";
 
@@ -33,6 +34,7 @@ export interface SignIns {
   readonly store: SignInStore;
   readonly flows: SignInFlows;
   providers(): readonly Provider[];
+  onModelsChange(listener: () => void): void;
   describe(provider: Provider): SignInProvider;
   listed(): Promise<SignInProvider[]>;
   dispose(): void;
@@ -43,6 +45,7 @@ export interface SignInsArgs {
   agentName: string;
   log: (message: string, detail?: unknown) => void;
   standInUrl?: string | undefined;
+  litellmUrl?: string | undefined;
   accountPool?: AccountPool | undefined;
 }
 
@@ -52,6 +55,25 @@ export function createSignIns(args: SignInsArgs): SignIns {
     log: args.log,
   });
   const standInUrl = args.standInUrl ?? process.env[STAND_IN_ENV];
+  const litellmKey = async (): Promise<string | undefined> => {
+    const account = store.defaultAccount(LITELLM_PROVIDER);
+    const kept = account === undefined ? undefined : await store.read(account);
+    return kept?.type === "api_key" ? kept.key : undefined;
+  };
+  const litellm = createLiteLLM({
+    baseUrl: args.litellmUrl ?? process.env[LITELLM_URL_ENV],
+    key: litellmKey,
+    log: args.log,
+  });
+  let litellmKeyBefore: string | undefined;
+  store.onChange(() => {
+    void litellmKey().then((key) => {
+      if (key !== undefined && key !== litellmKeyBefore) {
+        void litellm.refresh();
+      }
+      litellmKeyBefore = key;
+    });
+  });
   const offered: Provider[] = [
     ...(standInUrl === undefined || standInUrl === ""
       ? []
@@ -59,6 +81,7 @@ export function createSignIns(args: SignInsArgs): SignIns {
     ...(args.accountPool === undefined
       ? []
       : accountPoolProviders(args.accountPool.ask)),
+    litellm.provider,
     ...modelProviders(),
   ];
   const providers = (): readonly Provider[] => offered;
@@ -69,6 +92,10 @@ export function createSignIns(args: SignInsArgs): SignIns {
     store,
     agentName: args.agentName,
     single,
+    checkKey: (providerId, key) =>
+      providerId === LITELLM_PROVIDER
+        ? litellm.verifyKey(key)
+        : Promise.resolve(null),
   });
 
   function describe(provider: Provider): SignInProvider {
@@ -135,6 +162,7 @@ export function createSignIns(args: SignInsArgs): SignIns {
     store,
     flows,
     providers,
+    onModelsChange: (listener) => litellm.onModelsChange(listener),
     describe,
     listed,
     dispose() {
@@ -179,9 +207,11 @@ export function registerSignInsRpc(bb: BbPluginApi, signIns: SignIns): void {
     }
     return account;
   };
-  store.onChange(() => {
+  const invalidate = (): void => {
     bb.rpc.experimental_invalidate([SIGN_INS_TAG]);
-  });
+  };
+  store.onChange(invalidate);
+  signIns.onModelsChange(invalidate);
   bb.rpc.register(signInsRpcContract, {
     "signIns.list": async () => ({
       holder: "server" as const,
