@@ -13,6 +13,7 @@ import {
   experimental_acpProviderBridge as acpProviderBridge,
   experimental_probeAcpAgent as probeAcpAgent,
   experimental_registerAcpDialect as registerAcpDialect,
+  experimental_completeAcpText as completeAcpText,
 } from "./provider-bridge-acp.js";
 
 /** @deprecated Import from `@get-bb/plugin-sdk/provider-bridge/acp`. */
@@ -25,4 +26,6 @@ export const experimental_acpProviderBridge = acpProviderBridge;
 export const experimental_probeAcpAgent = probeAcpAgent;
 /** @deprecated Import from `@get-bb/plugin-sdk/provider-bridge/acp`. */
 export const experimental_registerAcpDialect = registerAcpDialect;
+/** @deprecated Import from `@get-bb/plugin-sdk/provider-bridge/acp`. */
+export const experimental_completeAcpText = completeAcpText;
 export type * from "./provider-bridge-acp.js";
