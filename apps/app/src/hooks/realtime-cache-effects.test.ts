@@ -40,19 +40,13 @@ import {
   threadTimelineQueryKeyPrefix,
   threadTimelineTurnSummaryDetailsQueryKey,
   pluginContributionsQueryKey,
-  pluginListQueryKey,
-  pluginSafeModeQueryKey,
   uiPreferencesQueryKey,
 } from "./queries/query-keys";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import type { RealtimeSubscriptionTarget } from "@bb/server-contract";
-import { SYSTEM_CHANGE_KINDS } from "@bb/domain";
-import { createDeferredPromise } from "@bb/test-helpers";
 import { makeEnvironment, makeHost } from "@bb/test-helpers/domain-fixtures";
 import { createAppQueryClient } from "@/lib/query-client";
-import { schedulePluginFrontendReconcile } from "@/lib/plugin-frontend-lazy";
-import { makeInstalledPlugin } from "@/test/fixtures/plugins";
 import { makeSystemConfig } from "@/test/fixtures/system-config";
 import { hasThreadTimelineUnseenEvents } from "./cache-owners/thread-timeline-unseen-events";
 import { systemEnvironmentProvidersQueryKey } from "./queries/environment-provider-queries";
@@ -60,11 +54,6 @@ import {
   createRealtimeCacheEffects,
   type RealtimeCacheEffectsVisibility,
 } from "./realtime-cache-effects";
-
-vi.mock(import("@/lib/plugin-frontend-lazy"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  schedulePluginFrontendReconcile: vi.fn(),
-}));
 
 const PROJECT_PROMPT_HISTORY_THREAD_CHANGES = [
   "thread-created",
@@ -172,85 +161,6 @@ function observeUiPreferences(client: QueryClient, read: () => number) {
 }
 
 describe("startup and reconnect cache recovery", () => {
-  it("reuses successful boot reads on initial connect and refreshes reconnect dependencies", async () => {
-    vi.mocked(schedulePluginFrontendReconcile).mockClear();
-    const { effects, queryClient } = createRealtimeEffectsTestContext();
-    const host = makeHost();
-    const bootQueries = [
-      {
-        queryKey: systemConfigQueryKey(),
-        data: makeSystemConfig({ primaryHostId: host.id }),
-      },
-      { queryKey: hostsQueryKey(), data: [host] },
-      { queryKey: systemProvidersQueryKey(), data: [] },
-      {
-        queryKey: pluginListQueryKey(true),
-        data: [makeInstalledPlugin({ status: "running" })],
-      },
-      { queryKey: pluginSafeModeQueryKey(), data: false },
-      { queryKey: pluginContributionsQueryKey(), data: [] },
-      { queryKey: systemEnvironmentProvidersQueryKey({}), data: [] },
-      {
-        queryKey: threadConversationOutlineQueryKey("thr_1", "user"),
-        data: { items: [] },
-      },
-      { queryKey: uiPreferencesQueryKey(), data: 1 },
-    ];
-    const fetchedAt = Date.now() - 100;
-    const reads = bootQueries.map(({ queryKey, data }) => {
-      const read = vi.fn(async () => data);
-      const observer = new QueryObserver(queryClient, {
-        queryKey,
-        queryFn: read,
-        initialData: data,
-        initialDataUpdatedAt: fetchedAt,
-        staleTime: Infinity,
-      });
-      return { queryKey, read, stop: observer.subscribe(() => {}) };
-    });
-    const rpcKey = ["plugin-rpc", "usage", "getUsage"];
-    const rpcRead = vi.fn(async () => "value");
-    const rpc = new QueryObserver(queryClient, {
-      ...taggedQueryOptions<string>(queryClient, rpcKey, {
-        scope: pluginTagScope("usage"),
-        tagsOf: () => ["usage"],
-      }),
-      queryKey: rpcKey,
-      queryFn: ({ queryKey }) => runTaggedRead(queryClient, queryKey, rpcRead),
-      staleTime: Infinity,
-    });
-    const stopRpc = rpc.subscribe(() => {});
-    try {
-      await vi.waitFor(() =>
-        expect(rpc.getCurrentResult().isSuccess).toBe(true),
-      );
-      effects.handleConnected({ reconnected: false });
-      expect(schedulePluginFrontendReconcile).not.toHaveBeenCalled();
-      for (const { queryKey, read } of reads) {
-        expect(read, JSON.stringify(queryKey)).not.toHaveBeenCalled();
-        expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(false);
-      }
-      expect(rpcRead).toHaveBeenCalledTimes(1);
-
-      effects.handleConnected({
-        reconnected: true,
-        disconnectedAt: fetchedAt + 1,
-      });
-      expect(schedulePluginFrontendReconcile).toHaveBeenCalledTimes(1);
-      await vi.waitFor(() => {
-        for (const { queryKey, read } of reads) {
-          expect(read, JSON.stringify(queryKey)).toHaveBeenCalledTimes(1);
-        }
-        expect(rpcRead).toHaveBeenCalledTimes(2);
-      });
-    } finally {
-      for (const { stop } of reads) stop();
-      stopRpc();
-      effects.dispose();
-      queryClient.clear();
-    }
-  });
-
   it("recovers pre-connect reads that show the primary host offline", () => {
     const { effects, queryClient } = createRealtimeEffectsTestContext();
     const host = makeHost({ status: "disconnected" });
@@ -290,7 +200,6 @@ describe("startup and reconnect cache recovery", () => {
   });
 
   it("retries failed active boot reads on the first connection", async () => {
-    vi.mocked(schedulePluginFrontendReconcile).mockClear();
     const { effects, queryClient } = createRealtimeEffectsTestContext();
     const read = vi
       .fn<() => Promise<string>>()
@@ -310,7 +219,6 @@ describe("startup and reconnect cache recovery", () => {
         expect(observer.getCurrentResult().data).toBe("loaded"),
       );
       expect(read).toHaveBeenCalledTimes(2);
-      expect(schedulePluginFrontendReconcile).not.toHaveBeenCalled();
     } finally {
       stop();
       effects.dispose();
@@ -318,40 +226,6 @@ describe("startup and reconnect cache recovery", () => {
     }
   });
 
-  it.each(["running", "starting", "failed"] as const)(
-    "checks the in-flight plugin inventory when its initial read finishes as %s",
-    async (result) => {
-      vi.mocked(schedulePluginFrontendReconcile).mockClear();
-      const { effects, queryClient } = createRealtimeEffectsTestContext();
-      const queryKey = pluginListQueryKey(true);
-      const plugins = [
-        makeInstalledPlugin({
-          status: result === "starting" ? "starting" : "running",
-        }),
-      ];
-      const pending = createDeferredPromise<typeof plugins>();
-      const read = vi.fn(() => pending.promise);
-      const initialRead = queryClient.fetchQuery({ queryKey, queryFn: read });
-      try {
-        effects.handleConnected({ reconnected: false });
-        expect(schedulePluginFrontendReconcile).not.toHaveBeenCalled();
-        if (result === "failed") {
-          pending.reject(new Error("server starting"));
-          await expect(initialRead).rejects.toThrow("server starting");
-        } else {
-          pending.resolve(plugins);
-          await initialRead;
-        }
-        expect(schedulePluginFrontendReconcile).toHaveBeenCalledTimes(
-          result === "running" ? 0 : 1,
-        );
-        expect(read).toHaveBeenCalledTimes(1);
-      } finally {
-        effects.dispose();
-        queryClient.clear();
-      }
-    },
-  );
 });
 
 describe("ui preference realtime refresh", () => {

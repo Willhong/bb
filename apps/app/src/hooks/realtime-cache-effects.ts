@@ -12,11 +12,7 @@ import {
   type ThreadChangeMetadata,
   type ThreadChangeKind,
 } from "@bb/domain";
-import type {
-  InstalledPlugin,
-  RealtimeSubscriptionTarget,
-} from "@bb/server-contract";
-import { pluginListQueryKey } from "./queries/query-keys";
+import type { RealtimeSubscriptionTarget } from "@bb/server-contract";
 import {
   createResumeRealtimeQueryRefetch,
   invalidateRealtimeQueriesAfterServerReconnect,
@@ -401,7 +397,6 @@ export function createRealtimeCacheEffects({
 }: RealtimeCacheEffectsOptions): RealtimeCacheEffects {
   const threadChangeState = createThreadChangeState();
   let hasDeferredThreadChanges = false;
-  let initialPluginListFetch: Promise<InstalledPlugin[]> | undefined;
   const deferredNonThreadChanges = createDeferredNonThreadChanges();
   const invalidationScheduler = createDebouncedCallbackScheduler({
     ...(detectCoarsePointer()
@@ -480,26 +475,10 @@ export function createRealtimeCacheEffects({
       if (!rule) {
         continue;
       }
-      if (changeKind === "plugins-changed") {
-        initialPluginListFetch = undefined;
-      }
       executeRealtimeDirtyHandlers({
         context: { queryClient },
         handlers: rule.dirty,
       });
-    }
-  };
-  const recoverInitialPluginList = (): void => {
-    const state = queryClient.getQueryState<InstalledPlugin[]>(
-      pluginListQueryKey(true),
-    );
-    if (
-      state?.status === "error" ||
-      state?.data?.some(
-        (plugin) => plugin.enabled && plugin.status === "starting",
-      )
-    ) {
-      applySystemChanges(["plugins-changed"]);
     }
   };
   const applyOrDeferSystemChanges = (
@@ -624,7 +603,6 @@ export function createRealtimeCacheEffects({
 
   return {
     dispose: () => {
-      initialPluginListFetch = undefined;
       unsubscribeVisibility();
       wakeTags.clear();
       invalidationScheduler.dispose();
@@ -720,8 +698,8 @@ export function createRealtimeCacheEffects({
       }
     },
     handleConnected: (event) => {
+      applySystemChanges(["plugins-changed"]);
       if (event.reconnected) {
-        applySystemChanges(["plugins-changed"]);
         const pluginIds = new Set(
           queryClient
             .getQueryCache()
@@ -737,24 +715,6 @@ export function createRealtimeCacheEffects({
           queryClient,
         });
         return;
-      }
-      const pluginListQuery = queryClient
-        .getQueryCache()
-        .find<InstalledPlugin[]>({ queryKey: pluginListQueryKey(true) });
-      const pendingPluginList =
-        pluginListQuery?.state.fetchStatus === "fetching"
-          ? pluginListQuery.promise
-          : undefined;
-      if (pendingPluginList) {
-        initialPluginListFetch = pendingPluginList;
-        const recoverAfterFetch = () => {
-          if (initialPluginListFetch !== pendingPluginList) return;
-          initialPluginListFetch = undefined;
-          recoverInitialPluginList();
-        };
-        void pendingPluginList.then(recoverAfterFetch, recoverAfterFetch);
-      } else {
-        recoverInitialPluginList();
       }
       refetchErroredRealtimeQueriesOnInitialConnect({ queryClient });
       invalidateRealtimeQueriesFetchedBeforeInitialConnect({
