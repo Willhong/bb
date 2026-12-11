@@ -289,11 +289,13 @@ export default function plugin(bb: BbPluginApi): void {
   };
   const bridges = new Set<PiBridge>();
   const pickers = new Set<() => void>();
-  signIns.store.onChange(() => {
+  const refreshAllPickers = (): void => {
     for (const refresh of pickers) {
       refresh();
     }
-  });
+  };
+  signIns.store.onChange(refreshAllPickers);
+  signIns.onModelsChange(refreshAllPickers);
   bb.events.on("thread.deleted", async ({ thread }) => {
     if (thread.providerId !== providerDeclaration.id) {
       return;

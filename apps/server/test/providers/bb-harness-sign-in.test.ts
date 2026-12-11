@@ -680,7 +680,8 @@ describe("bb harness: signing in to model providers", () => {
       "stand-in-device",
     ]);
     const real = providers.slice(2);
-    expect(real.slice(0, 8).map((provider) => provider.id)).toEqual([
+    expect(real.slice(0, 9).map((provider) => provider.id)).toEqual([
+      "litellm",
       "anthropic",
       "openai",
       "openai-codex",
@@ -690,9 +691,9 @@ describe("bb harness: signing in to model providers", () => {
       "google-ai-ultra",
       "xai",
     ]);
-    expect(real.slice(0, 8).every((provider) => provider.featured)).toBe(true);
-    expect(real.slice(8).some((provider) => provider.featured)).toBe(false);
-    expect(real.length).toBe(40);
+    expect(real.slice(0, 9).every((provider) => provider.featured)).toBe(true);
+    expect(real.slice(9).some((provider) => provider.featured)).toBe(false);
+    expect(real.length).toBe(41);
     expect(real.every((provider) => provider.methods.length > 0)).toBe(true);
     expect(real.every((provider) => provider.signIn === null)).toBe(true);
     const ways = (id: string) =>
