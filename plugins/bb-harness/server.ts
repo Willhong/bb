@@ -22,6 +22,7 @@ import {
 import { createEchoModels } from "./src/echo-model.js";
 import { createAgentModels } from "./src/models.js";
 import { accountPoolFrom } from "./src/sign-ins/account-pool.js";
+import { litellmSettings } from "./src/sign-ins/litellm.js";
 import { createSignIns, registerSignInsRpc } from "./src/sign-ins/service.js";
 import { systemPromptFor } from "./src/system-prompt.js";
 import { createBbTool } from "./src/bb-tool.js";
@@ -93,6 +94,16 @@ export default function plugin(bb: BbPluginApi): void {
   const settings = bb.settings.define({
     ...codeModeSettings,
     ...idleCompactionSettings,
+    ...litellmSettings,
+  });
+  void settings.get().then(
+    (chosen) => signIns.setLiteLLMUrl(chosen.litellmUrl),
+    (error: unknown) => log("Could not read the LiteLLM gateway URL", error),
+  );
+  settings.onChange((next, prev) => {
+    if (next.litellmUrl !== prev.litellmUrl) {
+      signIns.setLiteLLMUrl(next.litellmUrl);
+    }
   });
   const readIdleTokens = async (): Promise<number> =>
     idleTokensOf((await settings.get()).idleCompactTokens);

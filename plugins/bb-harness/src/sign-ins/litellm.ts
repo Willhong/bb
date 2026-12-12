@@ -1,4 +1,5 @@
 import type {
+  Api,
   ApiKeyAuth,
   Model,
   ThinkingLevelMap,
@@ -84,6 +85,30 @@ const modelInfoSchema = z.object({
     }),
   ),
 });
+
+export function isGatewayUrl(value: string): boolean {
+  if (value.trim() === "") {
+    return true;
+  }
+  try {
+    const url = new URL(value.trim());
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export const litellmSettings = {
+  litellmUrl: {
+    type: "string" as const,
+    label: `${LITELLM_NAME} gateway URL`,
+    description: `The OpenAI-compatible base URL the ${LITELLM_NAME} sign-in talks to, ending where /models and /chat/completions begin (for example ${LITELLM_DEFAULT_URL}). Empty uses ${LITELLM_URL_ENV} on the server, or ${LITELLM_DEFAULT_URL} without it. A change applies at once, to the model list and to the next request of every thread; a kept key stays and is sent to the new address.`,
+    experimental_schema: z.string().refine(isGatewayUrl, {
+      message: "Enter an http:// or https:// URL, or leave it empty.",
+    }),
+    default: "",
+  },
+};
 
 export function litellmBaseUrl(configured: string | undefined): string {
   const url =
@@ -232,30 +257,41 @@ export interface LiteLLMProviderArgs {
 export interface LiteLLM {
   readonly provider: Provider;
   readonly baseUrl: string;
+  setBaseUrl(configured: string | undefined): void;
   refresh(signal?: AbortSignal): Promise<void>;
   verifyKey(key: string, signal?: AbortSignal): Promise<string | null>;
   onModelsChange(listener: () => void): void;
 }
 
 export function createLiteLLM(args: LiteLLMProviderArgs): LiteLLM {
-  const baseUrl = litellmBaseUrl(args.baseUrl);
+  let baseUrl = litellmBaseUrl(args.baseUrl);
   const now = args.now ?? Date.now;
-  const known = LITELLM_KNOWN_MODELS.map((facts) =>
-    litellmModel(baseUrl, facts),
-  );
+  const knownAt = (url: string): Model<"openai-completions">[] =>
+    LITELLM_KNOWN_MODELS.map((facts) => litellmModel(url, facts));
+  let known = knownAt(baseUrl);
   let listed: Model<"openai-completions">[] | undefined;
   let checkedAt = Number.NEGATIVE_INFINITY;
   let running: Promise<void> | undefined;
   const listeners = new Set<() => void>();
   const streams = openAICompletionsApi();
 
+  function changed(): void {
+    for (const listener of listeners) {
+      listener();
+    }
+  }
+
   async function fetchOnce(signal?: AbortSignal): Promise<void> {
     checkedAt = now();
+    const asked = baseUrl;
     const key = await args.key();
     if (key === undefined || key === "") {
       return;
     }
-    const answer = await listLiteLLMModels(baseUrl, key, signal);
+    const answer = await listLiteLLMModels(asked, key, signal);
+    if (asked !== baseUrl) {
+      return;
+    }
     if (answer.kind !== "listed") {
       args.log?.(
         `${LITELLM_NAME}: could not list models`,
@@ -265,22 +301,43 @@ export function createLiteLLM(args: LiteLLMProviderArgs): LiteLLM {
       );
       return;
     }
-    listed = answer.models.map((facts) => litellmModel(baseUrl, facts));
-    for (const listener of listeners) {
-      listener();
-    }
+    listed = answer.models.map((facts) => litellmModel(asked, facts));
+    changed();
   }
 
   function refresh(signal?: AbortSignal): Promise<void> {
-    running ??= fetchOnce(signal)
+    if (running !== undefined) {
+      return running;
+    }
+    const started: Promise<void> = fetchOnce(signal)
       .catch((error: unknown) => {
         args.log?.(`${LITELLM_NAME}: could not list models`, error);
       })
       .finally(() => {
-        running = undefined;
+        if (running === started) {
+          running = undefined;
+        }
       });
-    return running;
+    running = started;
+    return started;
   }
+
+  function setBaseUrl(configured: string | undefined): void {
+    const next = litellmBaseUrl(configured);
+    if (next === baseUrl) {
+      return;
+    }
+    baseUrl = next;
+    known = knownAt(next);
+    listed = undefined;
+    checkedAt = Number.NEGATIVE_INFINITY;
+    running = undefined;
+    changed();
+    void refresh();
+  }
+
+  const atCurrentUrl = <M extends Model<Api>>(model: M): M =>
+    model.baseUrl === baseUrl ? model : { ...model, baseUrl };
 
   const keyAuth: ApiKeyAuth = {
     name: `${LITELLM_NAME} API key`,
@@ -306,7 +363,9 @@ export function createLiteLLM(args: LiteLLMProviderArgs): LiteLLM {
   const provider: Provider = {
     id: LITELLM_PROVIDER,
     name: LITELLM_NAME,
-    baseUrl,
+    get baseUrl() {
+      return baseUrl;
+    },
     auth: { apiKey: keyAuth },
     getModels: () => {
       if (running === undefined && now() - checkedAt >= LITELLM_STALE_MS) {
@@ -315,14 +374,21 @@ export function createLiteLLM(args: LiteLLMProviderArgs): LiteLLM {
       return listed ?? known;
     },
     stream: ((model, context, options) =>
-      streams.stream(model, context, options)) as Provider["stream"],
+      streams.stream(
+        atCurrentUrl(model),
+        context,
+        options,
+      )) as Provider["stream"],
     streamSimple: (model, context, options) =>
-      streams.streamSimple(model, context, options),
+      streams.streamSimple(atCurrentUrl(model), context, options),
   };
 
   return {
     provider,
-    baseUrl,
+    get baseUrl() {
+      return baseUrl;
+    },
+    setBaseUrl,
     refresh,
     async verifyKey(key, signal) {
       const answer = await listLiteLLMModels(baseUrl, key, signal);

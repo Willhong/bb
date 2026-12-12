@@ -15,6 +15,7 @@ import {
   LITELLM_STALE_MS,
   createLiteLLM,
   litellmBaseUrl,
+  litellmSettings,
 } from "./litellm.js";
 import { createSignIns } from "./service.js";
 
@@ -37,6 +38,7 @@ interface Gateway {
   seen: Seen[];
   models: Record<string, unknown>[];
   info: Record<string, unknown>[];
+  listDelayMs: number;
 }
 
 async function readBody(request: IncomingMessage): Promise<string> {
@@ -78,6 +80,7 @@ async function fakeGateway(): Promise<Gateway> {
   const gateway: Gateway = {
     url: "",
     seen: [],
+    listDelayMs: 0,
     models: [
       {
         id: "qwen4-35b-a3b-mac-studio",
@@ -115,7 +118,8 @@ async function fakeGateway(): Promise<Gateway> {
       }
       response.setHeader("content-type", "application/json");
       if (path === "/v1/models") {
-        response.end(JSON.stringify({ object: "list", data: gateway.models }));
+        const list = JSON.stringify({ object: "list", data: gateway.models });
+        setTimeout(() => response.end(list), gateway.listDelayMs);
       } else if (path === "/v1/model/info") {
         response.end(JSON.stringify({ data: gateway.info }));
       } else if (path === "/v1/chat/completions") {
@@ -324,5 +328,88 @@ describe("the LiteLLM (hongllm) provider", () => {
     });
     expect(chat?.body).not.toHaveProperty("store");
     expect(chat?.body).not.toHaveProperty("prompt_cache_retention");
+  });
+
+  it("accepts an http(s) gateway URL or nothing in the setting", () => {
+    const schema = litellmSettings.litellmUrl.experimental_schema;
+    expect(schema.safeParse("").success).toBe(true);
+    expect(schema.safeParse("https://gateway.example/v1").success).toBe(true);
+    expect(schema.safeParse("http://10.0.0.2:4000/v1/").success).toBe(true);
+    expect(schema.safeParse("gateway.example/v1").success).toBe(false);
+    expect(schema.safeParse("ftp://gateway.example/v1").success).toBe(false);
+  });
+
+  it("moves to another gateway: drops the old list, lists the new one, and streams there", async () => {
+    const first = await fakeGateway();
+    const second = await fakeGateway();
+    second.models = [{ id: "qwen3.8-27b", object: "model" }];
+    const { signIns, provider } = signInsAt(first.url);
+    await signIns.flows.setKey(LITELLM_PROVIDER, KEY);
+    await until(() => provider.getModels().length === 2);
+    const agentModels = createAgentModels({
+      echo: createEchoModels().models,
+      offerEcho: () => false,
+      providers: signIns.providers,
+      store: signIns.store,
+    });
+    const before = provider
+      .getModels()
+      .find((model) => model.id === "qwen3.8-27b") as Model<Api>;
+    let changed = 0;
+    signIns.onModelsChange(() => {
+      changed += 1;
+    });
+    signIns.setLiteLLMUrl(`${second.url}/`);
+    expect(provider.baseUrl).toBe(second.url);
+    expect(changed).toBe(1);
+    expect(provider.getModels().map((model) => model.id)).toEqual(
+      LITELLM_KNOWN_MODELS.map((facts) => facts.id),
+    );
+    await until(() => provider.getModels().length === 1);
+    expect(provider.getModels()[0]).toMatchObject({
+      id: "qwen3.8-27b",
+      baseUrl: second.url,
+    });
+    const reply = await agentModels.models
+      .streamSimple(
+        before,
+        { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },
+        { sessionId: "thread-1" },
+      )
+      .result();
+    expect(reply.content).toEqual([{ type: "text", text: "from hongllm" }]);
+    expect(
+      second.seen.some((request) => request.path === "/v1/chat/completions"),
+    ).toBe(true);
+    expect(
+      first.seen.some((request) => request.path === "/v1/chat/completions"),
+    ).toBe(false);
+  });
+
+  it("drops a listing from the old gateway that answers after the change", async () => {
+    const first = await fakeGateway();
+    first.listDelayMs = 100;
+    const second = await fakeGateway();
+    second.models = [{ id: "qwen3.8-27b", object: "model" }];
+    const litellm = createLiteLLM({ baseUrl: first.url, key: async () => KEY });
+    const old = litellm.refresh();
+    litellm.setBaseUrl(second.url);
+    await until(() => litellm.provider.getModels().length === 1);
+    await old;
+    expect(litellm.provider.getModels().map((model) => model.baseUrl)).toEqual([
+      second.url,
+    ]);
+  });
+
+  it("goes back to the server's gateway when the setting is emptied", async () => {
+    const first = await fakeGateway();
+    const second = await fakeGateway();
+    const { signIns, provider } = signInsAt(first.url);
+    signIns.setLiteLLMUrl(second.url);
+    expect(provider.baseUrl).toBe(second.url);
+    signIns.setLiteLLMUrl("  ");
+    expect(provider.baseUrl).toBe(first.url);
+    signIns.setLiteLLMUrl(undefined);
+    expect(provider.baseUrl).toBe(first.url);
   });
 });
