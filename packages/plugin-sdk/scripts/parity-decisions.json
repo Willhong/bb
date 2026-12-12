@@ -1298,6 +1298,9 @@
       "member .#ExperimentalMessageActionItemInput.requestEdit",
       "member .#ExperimentalMessageActionRunInput.confirm",
       "member .#ExperimentalMessageActionSelectionInput.requestEdit",
+      "member .#ExperimentalMessageComposerProps.onSelectionChange",
+      "member .#ExperimentalMessageComposerProps.onStop",
+      "member .#ExperimentalMessageComposerProps.onSubmit",
       "member .#ExperimentalPanelController.close",
       "member .#ExperimentalPanelController.closeTab",
       "member .#ExperimentalPanelController.getTabs",
@@ -1822,6 +1825,9 @@
       "type .#ExperimentalMessageActionSelectionInput",
       "type .#ExperimentalMessageActionSurface",
       "type .#ExperimentalMessageClipboardPayload",
+      "type .#ExperimentalMessageComposerModel",
+      "type .#ExperimentalMessageComposerProps",
+      "type .#ExperimentalMessageComposerSelection",
       "type .#ExperimentalMessageMetadataContext",
       "type .#ExperimentalMessageMetadataPlacement",
       "type .#ExperimentalMessageMetadataProps",
@@ -1866,6 +1872,8 @@
       "type .#ExperimentalPromptMentionClipboardPill",
       "type .#ExperimentalPromptMentionIconProps",
       "type .#ExperimentalPromptMentionPresentation",
+      "type .#ExperimentalProviderConversationInput",
+      "type .#ExperimentalProviderConversationOutput",
       "type .#ExperimentalProviderIconProps",
       "type .#ExperimentalProviderModelPickerProps",
       "type .#ExperimentalProviderModelPickerRouting",
@@ -2277,6 +2285,8 @@
       "value .#experimental_machineIconName",
       "value .#experimental_matchFileName",
       "value .#experimental_normalizeHostPath",
+      "value .#experimental_providerConversationContract",
+      "value .#experimental_registerProviderConversation",
       "value .#experimental_resolveHostPath",
       "value .#experimental_sliceUtf16Head",
       "value .#experimental_threadDisplayTitle"
@@ -2363,6 +2373,9 @@
       "member ./app#ExperimentalMessageActionItemInput.requestEdit",
       "member ./app#ExperimentalMessageActionRunInput.confirm",
       "member ./app#ExperimentalMessageActionSelectionInput.requestEdit",
+      "member ./app#ExperimentalMessageComposerProps.onSelectionChange",
+      "member ./app#ExperimentalMessageComposerProps.onStop",
+      "member ./app#ExperimentalMessageComposerProps.onSubmit",
       "member ./app#ExperimentalPanelController.close",
       "member ./app#ExperimentalPanelController.closeTab",
       "member ./app#ExperimentalPanelController.getTabs",
@@ -2761,6 +2774,9 @@
       "type ./app#ExperimentalMessageActionSelectionInput",
       "type ./app#ExperimentalMessageActionSurface",
       "type ./app#ExperimentalMessageClipboardPayload",
+      "type ./app#ExperimentalMessageComposerModel",
+      "type ./app#ExperimentalMessageComposerProps",
+      "type ./app#ExperimentalMessageComposerSelection",
       "type ./app#ExperimentalMessageMetadataContext",
       "type ./app#ExperimentalMessageMetadataPlacement",
       "type ./app#ExperimentalMessageMetadataProps",
@@ -3055,6 +3071,7 @@
       "value ./app#experimental_InfoListRow",
       "value ./app#experimental_InfoSection",
       "value ./app#experimental_MESSAGE_ACTION_GROUPS",
+      "value ./app#experimental_MessageComposer",
       "value ./app#experimental_NewThreadComposer",
       "value ./app#experimental_PanelTabIcon",
       "value ./app#experimental_PermissionModePicker",
@@ -3272,6 +3289,7 @@
       "value ./host#experimental_nativeRootsHostContract",
       "value ./host#experimental_nativeRootsResolveInputSchema",
       "value ./host#experimental_nativeRootsResolveOutputSchema",
+      "value ./host#experimental_providerConversationContract",
       "value ./host#experimental_readProcessIdentity",
       "value ./host#experimental_resolveClaudePluginRoots",
       "value ./host#experimental_resolveVendorPluginRoots",
@@ -3767,6 +3785,7 @@
       "type ./provider-bridge/acp#AcpDelegationReport",
       "type ./provider-bridge/acp#AcpDialect",
       "type ./provider-bridge/acp#AcpLaunchSpec",
+      "type ./provider-bridge/acp#AcpTextRequest",
       "type ./provider-bridge/acp#AcpToolCallContent",
       "type ./provider-bridge/acp#AcpToolCallStatus",
       "type ./provider-bridge/acp#AcpToolCallUpdateEvent",
@@ -3784,6 +3803,7 @@
       "value ./provider-bridge/acp#experimental_acpAgentProbeSchema",
       "value ./provider-bridge/acp#experimental_acpLaunchSpecSchema",
       "value ./provider-bridge/acp#experimental_acpProviderBridge",
+      "value ./provider-bridge/acp#experimental_completeAcpText",
       "value ./provider-bridge/acp#experimental_probeAcpAgent",
       "value ./provider-bridge/acp#experimental_registerAcpDialect"
     ]
@@ -3827,6 +3847,7 @@
       "type ./provider-bridge/acp-next#AcpDelegationReport",
       "type ./provider-bridge/acp-next#AcpDialect",
       "type ./provider-bridge/acp-next#AcpLaunchSpec",
+      "type ./provider-bridge/acp-next#AcpTextRequest",
       "type ./provider-bridge/acp-next#AcpToolCallContent",
       "type ./provider-bridge/acp-next#AcpToolCallStatus",
       "type ./provider-bridge/acp-next#AcpToolCallUpdateEvent",
@@ -3843,6 +3864,7 @@
       "value ./provider-bridge/acp-next#experimental_acpAgentProbeSchema",
       "value ./provider-bridge/acp-next#experimental_acpLaunchSpecSchema",
       "value ./provider-bridge/acp-next#experimental_acpProviderBridge",
+      "value ./provider-bridge/acp-next#experimental_completeAcpText",
       "value ./provider-bridge/acp-next#experimental_probeAcpAgent",
       "value ./provider-bridge/acp-next#experimental_registerAcpDialect"
     ]
@@ -4280,6 +4302,28 @@
     "entries": [
       "value ./testing/vitest-global-setup#default",
       "value ./testing/vitest-global-setup#experimental_sandboxTempDir"
+    ]
+  },
+  {
+    "area": "./provider-conversation types",
+    "disposition": "retain",
+    "availability": "unchanged",
+    "implementation": "unchanged",
+    "note": "Independent import or helper; usable alongside Context.",
+    "entries": [
+      "type ./provider-conversation#ExperimentalProviderTextInput",
+      "type ./provider-conversation#ExperimentalProviderTextOutput"
+    ]
+  },
+  {
+    "area": "./provider-conversation values",
+    "disposition": "retain",
+    "availability": "unchanged",
+    "implementation": "unchanged",
+    "note": "Independent import or helper; usable alongside Context.",
+    "entries": [
+      "value ./provider-conversation#experimental_providerTextContract",
+      "value ./provider-conversation#experimental_registerProviderText"
     ]
   }
 ]

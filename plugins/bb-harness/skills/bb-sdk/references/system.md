@@ -108,6 +108,7 @@ Returns: `{ builtInGit: { status: "logged in" | "not logged in" | "overridden" |
   preferCached?: boolean;
   projectId?: string;
   providerId?: string;
+  refreshModels?: boolean;
   selectedModel?: string;
 }
 ```
@@ -650,6 +651,7 @@ Returns: `{ currentCommit: string | null; installKind: "source" | "desktop" | "n
   preferCached?: boolean;
   projectId?: string;
   providerId?: string;
+  refreshModels?: boolean;
   selectedModel?: string;
 }
 ```
