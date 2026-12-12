@@ -35,6 +35,7 @@ export interface SignIns {
   readonly flows: SignInFlows;
   providers(): readonly Provider[];
   onModelsChange(listener: () => void): void;
+  setLiteLLMUrl(configured: string | undefined): void;
   describe(provider: Provider): SignInProvider;
   listed(): Promise<SignInProvider[]>;
   dispose(): void;
@@ -60,8 +61,9 @@ export function createSignIns(args: SignInsArgs): SignIns {
     const kept = account === undefined ? undefined : await store.read(account);
     return kept?.type === "api_key" ? kept.key : undefined;
   };
+  const litellmFallback = args.litellmUrl ?? process.env[LITELLM_URL_ENV];
   const litellm = createLiteLLM({
-    baseUrl: args.litellmUrl ?? process.env[LITELLM_URL_ENV],
+    baseUrl: litellmFallback,
     key: litellmKey,
     log: args.log,
   });
@@ -163,6 +165,13 @@ export function createSignIns(args: SignInsArgs): SignIns {
     flows,
     providers,
     onModelsChange: (listener) => litellm.onModelsChange(listener),
+    setLiteLLMUrl: (configured) => {
+      litellm.setBaseUrl(
+        configured === undefined || configured.trim() === ""
+          ? litellmFallback
+          : configured,
+      );
+    },
     describe,
     listed,
     dispose() {

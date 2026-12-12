@@ -109,8 +109,12 @@ asked for again every ten minutes. From the CLI:
 
 The "LiteLLM (hongllm)" row (provider id `litellm`) signs in with an API key
 for an OpenAI-compatible LiteLLM gateway, by default
-`https://llm.hktlabs.com/v1`; set `BB_HARNESS_LITELLM_URL` on the server for
-another one. The key is checked against the gateway's `GET /models` when it is
+`https://llm.hktlabs.com/v1`. The plugin setting "LiteLLM (hongllm) gateway
+URL" (`litellmUrl`) points it at another one, from the plugin's settings page
+or `bb plugin config bb--harness set litellmUrl https://gateway.example/v1`;
+left empty, `BB_HARNESS_LITELLM_URL` on the server is used, then the default.
+A change applies at once: the model list is asked of the new gateway, every
+thread's next request goes there, and a kept key stays. The key is checked against the gateway's `GET /models` when it is
 entered: a key the gateway refuses (401, 403) is not kept, while a gateway
 that cannot be reached keeps it. The models are the gateway's chat models from
 `GET /models` (limits and image input from `GET /model/info`), asked for again
