@@ -23,6 +23,7 @@ afterEach(async () => {
 
 function recordingProvider(id: string, officialUrl: string) {
   const seen: string[] = [];
+  const headers: Array<Record<string, string | null> | undefined> = [];
   const model = {
     id: "some-model",
     provider: id,
@@ -37,12 +38,17 @@ function recordingProvider(id: string, officialUrl: string) {
       seen.push(requested.baseUrl);
       return undefined;
     },
-    streamSimple: (requested: Model<Api>) => {
+    streamSimple: (
+      requested: Model<Api>,
+      _context: unknown,
+      options?: { headers?: Record<string, string | null> },
+    ) => {
       seen.push(requested.baseUrl);
+      headers.push(options?.headers);
       return undefined;
     },
   } as unknown as Provider;
-  return { base, model, seen };
+  return { base, model, seen, headers };
 }
 
 const CONTEXT = { messages: [] } as unknown as Parameters<
@@ -74,6 +80,31 @@ describe("custom Anthropic and OpenAI URLs", () => {
       "http://gateway/anthropic",
       "http://gateway/anthropic",
       "https://api.anthropic.com",
+    ]);
+  });
+
+  it("names the conversation to an Anthropic gateway only, keeping a header the caller set", () => {
+    const { base, model, headers } = recordingProvider(
+      "anthropic",
+      "https://api.anthropic.com",
+    );
+    const routed = withCustomBaseUrl(base, () => "http://gateway");
+    routed.streamSimple(model, CONTEXT, { apiKey: "k", sessionId: "s-1" });
+    routed.streamSimple(model, CONTEXT, {
+      apiKey: "k",
+      sessionId: "s-2",
+      headers: { "X-Claude-Code-Session-Id": "mine", other: "1" },
+    });
+    routed.streamSimple(model, CONTEXT, {
+      apiKey: "sk-ant-oat01-token",
+      sessionId: "s-3",
+    });
+    routed.streamSimple(model, CONTEXT, { apiKey: "k" });
+    expect(headers).toEqual([
+      { "X-Claude-Code-Session-Id": "s-1" },
+      { "X-Claude-Code-Session-Id": "mine", other: "1" },
+      undefined,
+      undefined,
     ]);
   });
 
@@ -192,7 +223,10 @@ describe("requests through the real providers", () => {
     expect(gateway.seen).toHaveLength(1);
     expect(gateway.seen[0]).toMatchObject({
       path: "/v1/messages",
-      headers: { "x-api-key": "sk-ant-api03-test" },
+      headers: {
+        "x-api-key": "sk-ant-api03-test",
+        "x-claude-code-session-id": "thread-1",
+      },
     });
     signIns.setBaseUrl("anthropic", next.url);
     await ask("anthropic", modelId);
@@ -214,7 +248,10 @@ describe("requests through the real providers", () => {
     expect(gateway.seen).toHaveLength(1);
     expect(gateway.seen[0]).toMatchObject({
       path: "/v1/responses",
-      headers: { authorization: "Bearer sk-proj-test" },
+      headers: {
+        authorization: "Bearer sk-proj-test",
+        "session-id": "thread-1",
+      },
     });
   });
 });

@@ -1,4 +1,4 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, ProviderRequestOptions } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { z } from "zod";
 
@@ -7,6 +7,7 @@ interface BaseUrlRule {
   officialUrl: string;
   example: string;
   subscription: (apiKey: string) => boolean;
+  sessionHeader?: string;
 }
 
 const CHATGPT_ACCESS_TOKEN = /^eyJ[\w-]*\.[\w-]+\.[\w-]+$/u;
@@ -16,6 +17,7 @@ const ANTHROPIC: BaseUrlRule = {
   officialUrl: "https://api.anthropic.com",
   example: "https://gateway.example/anthropic",
   subscription: (apiKey) => apiKey.includes("sk-ant-oat"),
+  sessionHeader: "X-Claude-Code-Session-Id",
 };
 
 const OPENAI: BaseUrlRule = {
@@ -74,29 +76,39 @@ export function withCustomBaseUrl(
   if (rule === undefined) {
     return base;
   }
-  const routed = <M extends Model<Api>>(
+  const routed = <
+    M extends Model<Api>,
+    O extends ProviderRequestOptions & { sessionId?: string },
+  >(
     model: M,
-    apiKey: string | undefined,
-  ): M => {
+    options: O | undefined,
+  ): [M, O | undefined] => {
     const custom = url();
+    const apiKey = options?.apiKey;
     if (
       custom === undefined ||
       model.baseUrl === custom ||
       (apiKey !== undefined && rule.subscription(apiKey))
     ) {
-      return model;
+      return [model, options];
     }
-    return { ...model, baseUrl: custom };
+    const sessionId = options?.sessionId;
+    const header = rule.sessionHeader;
+    const tagged =
+      options === undefined || sessionId === undefined || header === undefined
+        ? options
+        : { ...options, headers: { [header]: sessionId, ...options.headers } };
+    return [{ ...model, baseUrl: custom }, tagged];
   };
   return {
     ...base,
-    stream: ((model, context, options) =>
-      base.stream(
-        routed(model, options?.apiKey),
-        context,
-        options,
-      )) as Provider["stream"],
-    streamSimple: (model, context, options) =>
-      base.streamSimple(routed(model, options?.apiKey), context, options),
+    stream: ((model, context, options) => {
+      const [to, using] = routed(model, options);
+      return base.stream(to, context, using);
+    }) as Provider["stream"],
+    streamSimple: (model, context, options) => {
+      const [to, using] = routed(model, options);
+      return base.streamSimple(to, context, using);
+    },
   };
 }
