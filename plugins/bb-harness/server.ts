@@ -22,6 +22,7 @@ import {
 import { createEchoModels } from "./src/echo-model.js";
 import { createAgentModels } from "./src/models.js";
 import { accountPoolFrom } from "./src/sign-ins/account-pool.js";
+import { baseUrlSettings } from "./src/sign-ins/base-urls.js";
 import { litellmSettings } from "./src/sign-ins/litellm.js";
 import { createSignIns, registerSignInsRpc } from "./src/sign-ins/service.js";
 import { systemPromptFor } from "./src/system-prompt.js";
@@ -95,15 +96,24 @@ export default function plugin(bb: BbPluginApi): void {
     ...codeModeSettings,
     ...idleCompactionSettings,
     ...litellmSettings,
+    ...baseUrlSettings,
   });
-  void settings.get().then(
-    (chosen) => signIns.setLiteLLMUrl(chosen.litellmUrl),
-    (error: unknown) => log("Could not read the LiteLLM gateway URL", error),
-  );
-  settings.onChange((next, prev) => {
-    if (next.litellmUrl !== prev.litellmUrl) {
-      signIns.setLiteLLMUrl(next.litellmUrl);
-    }
+  const applyProviderUrls = (chosen: {
+    litellmUrl: string;
+    anthropicUrl: string;
+    openaiUrl: string;
+  }): void => {
+    signIns.setLiteLLMUrl(chosen.litellmUrl);
+    signIns.setBaseUrl("anthropic", chosen.anthropicUrl);
+    signIns.setBaseUrl("openai", chosen.openaiUrl);
+  };
+  void settings
+    .get()
+    .then(applyProviderUrls, (error: unknown) =>
+      log("Could not read the model provider URLs", error),
+    );
+  settings.onChange((next) => {
+    applyProviderUrls(next);
   });
   const readIdleTokens = async (): Promise<number> =>
     idleTokensOf((await settings.get()).idleCompactTokens);
