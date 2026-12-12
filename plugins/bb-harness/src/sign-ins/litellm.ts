@@ -7,6 +7,7 @@ import type {
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { z } from "zod";
+import { gatewayUrlSchema } from "./base-urls.js";
 
 export const LITELLM_PROVIDER = "litellm";
 export const LITELLM_NAME = "LiteLLM (hongllm)";
@@ -86,26 +87,12 @@ const modelInfoSchema = z.object({
   ),
 });
 
-export function isGatewayUrl(value: string): boolean {
-  if (value.trim() === "") {
-    return true;
-  }
-  try {
-    const url = new URL(value.trim());
-    return url.protocol === "http:" || url.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
 export const litellmSettings = {
   litellmUrl: {
     type: "string" as const,
     label: `${LITELLM_NAME} gateway URL`,
     description: `The OpenAI-compatible base URL the ${LITELLM_NAME} sign-in talks to, ending where /models and /chat/completions begin (for example ${LITELLM_DEFAULT_URL}). Empty uses ${LITELLM_URL_ENV} on the server, or ${LITELLM_DEFAULT_URL} without it. A change applies at once, to the model list and to the next request of every thread; a kept key stays and is sent to the new address.`,
-    experimental_schema: z.string().refine(isGatewayUrl, {
-      message: "Enter an http:// or https:// URL, or leave it empty.",
-    }),
+    experimental_schema: gatewayUrlSchema,
     default: "",
   },
 };

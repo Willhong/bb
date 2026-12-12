@@ -26,6 +26,7 @@ import {
   type AccountPool,
 } from "./account-pool.js";
 import { accountLabel, providerOfAccount } from "./accounts.js";
+import { configuredUrl, withCustomBaseUrl } from "./base-urls.js";
 import { createLiteLLM, LITELLM_PROVIDER, LITELLM_URL_ENV } from "./litellm.js";
 import { STAND_IN_ENV, standInProviders } from "./stand-in.js";
 import { createSignInStore, type SignInStore } from "./store.js";
@@ -36,6 +37,7 @@ export interface SignIns {
   providers(): readonly Provider[];
   onModelsChange(listener: () => void): void;
   setLiteLLMUrl(configured: string | undefined): void;
+  setBaseUrl(providerId: string, configured: string | undefined): void;
   describe(provider: Provider): SignInProvider;
   listed(): Promise<SignInProvider[]>;
   dispose(): void;
@@ -76,6 +78,7 @@ export function createSignIns(args: SignInsArgs): SignIns {
       litellmKeyBefore = key;
     });
   });
+  const customUrls = new Map<string, string>();
   const offered: Provider[] = [
     ...(standInUrl === undefined || standInUrl === ""
       ? []
@@ -84,7 +87,9 @@ export function createSignIns(args: SignInsArgs): SignIns {
       ? []
       : accountPoolProviders(args.accountPool.ask)),
     litellm.provider,
-    ...modelProviders(),
+    ...modelProviders().map((provider) =>
+      withCustomBaseUrl(provider, () => customUrls.get(provider.id)),
+    ),
   ];
   const providers = (): readonly Provider[] => offered;
   const pooled = new Set<string>(ACCOUNT_POOL_PROVIDERS);
@@ -171,6 +176,14 @@ export function createSignIns(args: SignInsArgs): SignIns {
           ? litellmFallback
           : configured,
       );
+    },
+    setBaseUrl: (providerId, configured) => {
+      const url = configuredUrl(configured);
+      if (url === undefined) {
+        customUrls.delete(providerId);
+      } else {
+        customUrls.set(providerId, url);
+      }
     },
     describe,
     listed,

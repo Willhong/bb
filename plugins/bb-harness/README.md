@@ -126,6 +126,18 @@ the row offers the models it is known to route (`qwen3.8-27b`,
 `bb plugin rpc call bb--harness signIns.setKey --input-file <file>` with
 `{"provider":"litellm","key":"<key>"}`.
 
+### Anthropic and OpenAI through another URL
+
+The plugin settings "Anthropic API URL" (`anthropicUrl`) and "OpenAI API URL"
+(`openaiUrl`) send the requests made with an Anthropic or OpenAI API key to a
+proxy or gateway that speaks that API, instead of `https://api.anthropic.com`
+or `https://api.openai.com/v1`: for example
+`bb plugin config bb--harness set anthropicUrl https://gateway.example/anthropic`.
+Empty uses the official address. A subscription sign-in (a Claude Pro/Max
+token, `sk-ant-oat…`, or a Sign in with ChatGPT token) keeps going to Anthropic
+or OpenAI itself, since only they accept it. The model list stays the same, and
+a change applies from the next request of every thread.
+
 ## Tool modes
 
 The plugin setting "How the agent calls tools" (a change applies from a
