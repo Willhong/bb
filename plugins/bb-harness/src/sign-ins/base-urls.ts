@@ -25,6 +25,7 @@ const OPENAI: BaseUrlRule = {
   officialUrl: "https://api.openai.com/v1",
   example: "https://gateway.example/v1",
   subscription: (apiKey) => CHATGPT_ACCESS_TOKEN.test(apiKey),
+  sessionHeader: "session-id",
 };
 
 const BASE_URL_RULES = new Map<string, BaseUrlRule>([
