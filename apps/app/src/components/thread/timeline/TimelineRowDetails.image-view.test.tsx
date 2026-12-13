@@ -63,20 +63,54 @@ describe("image row body", () => {
     );
   });
 
-  it("still shows a picture on the thread's machine by its absolute path", () => {
+  it("requests the same host file separately for each image view", () => {
+    const row = imageViewRow({
+      id: "first-view",
+      threadId: "thr_pictures",
+      path: "/tmp/dashboard.png",
+    });
     const view = render(
+      <>
+        <WorkRowBody row={row} workspaceRootPath={undefined} />
+        <WorkRowBody
+          row={{ ...row, id: "second-view", callId: "second-view" }}
+          workspaceRootPath={undefined}
+        />
+      </>,
+    );
+
+    expect(
+      Array.from(view.container.querySelectorAll("img"), (image) =>
+        image.getAttribute("src"),
+      ),
+    ).toEqual([
+      `${HOST_IMAGE_SRC}?view=first-view&status=completed`,
+      `${HOST_IMAGE_SRC}?view=second-view&status=completed`,
+    ]);
+  });
+
+  it("requests the file again when the image view completes", () => {
+    const row = imageViewRow({
+      id: "first-view",
+      threadId: "thr_pictures",
+      path: "/tmp/dashboard.png",
+      status: "pending",
+    });
+    const view = render(
+      <WorkRowBody row={row} workspaceRootPath={undefined} />,
+    );
+    expect(imageSource(view)).toBe(
+      `${HOST_IMAGE_SRC}?view=first-view&status=pending`,
+    );
+
+    view.rerender(
       <WorkRowBody
-        projectId="proj_pictures"
-        row={imageViewRow({
-          threadId: "thr_pictures",
-          path: "/tmp/dashboard.png",
-        })}
+        row={{ ...row, status: "completed" }}
         workspaceRootPath={undefined}
       />,
     );
-
     expect(imageSource(view)).toBe(
-      "/api/v1/threads/thr_pictures/host-files/tmp/dashboard.png",
+      `${HOST_IMAGE_SRC}?view=first-view&status=completed`,
     );
   });
 

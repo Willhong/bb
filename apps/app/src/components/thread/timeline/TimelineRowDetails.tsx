@@ -28,6 +28,7 @@ import {
 import {
   buildProjectAttachmentContentUrl,
   buildThreadHostFileContentUrl,
+  isAbsoluteLocalPath,
   isProjectAttachmentPath,
 } from "@/lib/file-content-urls";
 import { useRememberedImageSize } from "../../ui/markdown-image-sizes.js";
@@ -101,14 +102,21 @@ function ImageWorkRowBody({
 }: ImageWorkRowBodyProps) {
   const [loadError, setLoadError] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
-  const imageSrc = resolveImageViewSource({
+  const fileSrc = resolveImageViewSource({
     projectId,
     resolveImageViewSrc,
     row,
   });
+  const imageSrc =
+    fileSrc !== null &&
+    resolveImageViewSrc === undefined &&
+    row.workKind === "image-view" &&
+    isAbsoluteLocalPath({ path: row.path })
+      ? `${fileSrc}?${new URLSearchParams({ view: row.id, status: row.status })}`
+      : fileSrc;
   const imageName = row.path ? fileNameFromPath(row.path) : "";
   const imageAlt = `${row.workKind === "image-generation" ? "Generated" : "Viewed"} image: ${imageName}`;
-  const remembered = useRememberedImageSize(imageSrc ?? "");
+  const remembered = useRememberedImageSize(fileSrc ?? "");
   const size = remembered.size;
 
   const [resetKey, setResetKey] = useState({
