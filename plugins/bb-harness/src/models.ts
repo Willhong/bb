@@ -59,7 +59,7 @@ const LEVEL_WORDS: Record<string, string> = {
   low: "Low",
   medium: "Medium",
   high: "High",
-  xhigh: "Extra high",
+  xhigh: "Extra High",
   max: "Maximum",
 };
 const REFUSED_SIGN_IN =

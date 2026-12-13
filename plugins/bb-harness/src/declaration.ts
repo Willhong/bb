@@ -25,11 +25,11 @@ export const providerDeclaration = {
     reasoningLevels: ["none", "low", "medium", "high", "xhigh", "max"],
   },
   reasoningLevels: [
-    { id: "none", label: "Off" },
+    { id: "none", label: "None" },
     { id: "low", label: "Low" },
     { id: "medium", label: "Medium" },
     { id: "high", label: "High" },
-    { id: "xhigh", label: "Extra high" },
+    { id: "xhigh", label: "Extra High" },
     { id: "max", label: "Max" },
   ],
   composerActions: [],
