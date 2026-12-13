@@ -188,7 +188,11 @@ function signedIn() {
     providers: signIns.providers,
     store: signIns.store,
   });
-  const ask = async (providerId: string, modelId: string): Promise<void> => {
+  const ask = async (
+    providerId: string,
+    modelId: string,
+    cacheRetention?: "none",
+  ): Promise<void> => {
     const provider = signIns
       .providers()
       .find((candidate) => candidate.id === providerId);
@@ -196,13 +200,20 @@ function signedIn() {
       ?.getModels()
       .find((candidate) => candidate.id === modelId);
     if (model === undefined) throw new Error(`No ${providerId}/${modelId}.`);
-    await agentModels.models
-      .streamSimple(
-        model,
-        { messages: [{ role: "user", content: "hi", timestamp: Date.now() }] },
-        { sessionId: "thread-1", maxRetries: 0 },
-      )
-      .result();
+    const context = {
+      messages: [
+        { role: "user" as const, content: "hi", timestamp: Date.now() },
+      ],
+    };
+    const options = { sessionId: "thread-1", maxRetries: 0 };
+    if (cacheRetention === "none") {
+      await agentModels.models.completeSimple(model, context, {
+        ...options,
+        cacheRetention,
+      });
+    } else {
+      await agentModels.models.streamSimple(model, context, options).result();
+    }
   };
   return { signIns, ask };
 }
@@ -234,7 +245,7 @@ describe("requests through the real providers", () => {
     expect(next.seen).toHaveLength(1);
   });
 
-  it("send an OpenAI API key request to the gateway", async () => {
+  it("sends the same OpenAI gateway session ID for replies and uncached summaries", async () => {
     const gateway = await fakeGateway();
     const { signIns, ask } = signedIn();
     await signIns.flows.setKey("openai", "sk-proj-test");
@@ -245,13 +256,16 @@ describe("requests through the real providers", () => {
     if (modelId === undefined) throw new Error("No OpenAI model.");
     signIns.setBaseUrl("openai", `${gateway.url}/v1`);
     await ask("openai", modelId);
-    expect(gateway.seen).toHaveLength(1);
-    expect(gateway.seen[0]).toMatchObject({
-      path: "/v1/responses",
-      headers: {
-        authorization: "Bearer sk-proj-test",
-        "session-id": "thread-1",
-      },
-    });
+    await ask("openai", modelId, "none");
+    expect(gateway.seen).toHaveLength(2);
+    for (const request of gateway.seen) {
+      expect(request).toMatchObject({
+        path: "/v1/responses",
+        headers: {
+          authorization: "Bearer sk-proj-test",
+          "session-id": "thread-1",
+        },
+      });
+    }
   });
 });
