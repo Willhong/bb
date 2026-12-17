@@ -27,7 +27,12 @@ import {
 } from "./account-pool.js";
 import { accountLabel, providerOfAccount } from "./accounts.js";
 import { configuredUrl, withCustomBaseUrl } from "./base-urls.js";
-import { createLiteLLM, LITELLM_PROVIDER, LITELLM_URL_ENV } from "./litellm.js";
+import {
+  createLiteLLM,
+  LITELLM_STALE_MS,
+  LITELLM_PROVIDER,
+  LITELLM_URL_ENV,
+} from "./litellm.js";
 import { STAND_IN_ENV, standInProviders } from "./stand-in.js";
 import { createSignInStore, type SignInStore } from "./store.js";
 
@@ -69,6 +74,12 @@ export function createSignIns(args: SignInsArgs): SignIns {
     key: litellmKey,
     log: args.log,
   });
+  const catalogTimer = setInterval(() => {
+    if (store.defaultAccount(LITELLM_PROVIDER) !== undefined) {
+      void litellm.refresh();
+    }
+  }, LITELLM_STALE_MS);
+  catalogTimer.unref();
   let litellmKeyBefore: string | undefined;
   store.onChange(() => {
     void litellmKey().then((key) => {
@@ -188,6 +199,7 @@ export function createSignIns(args: SignInsArgs): SignIns {
     describe,
     listed,
     dispose() {
+      clearInterval(catalogTimer);
       flows.dispose();
     },
   };
