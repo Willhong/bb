@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   Api,
   ApiKeyAuth,
@@ -13,7 +14,7 @@ export const LITELLM_PROVIDER = "litellm";
 export const LITELLM_NAME = "LiteLLM (hongllm)";
 export const LITELLM_URL_ENV = "BB_HARNESS_LITELLM_URL";
 export const LITELLM_DEFAULT_URL = "https://llm.hktlabs.com/v1";
-export const LITELLM_STALE_MS = 10 * 60_000;
+export const LITELLM_STALE_MS = 60_000;
 
 const FETCH_TIMEOUT_MS = 15_000;
 const DEFAULT_CONTEXT_WINDOW = 131_072;
@@ -288,7 +289,9 @@ export function createLiteLLM(args: LiteLLMProviderArgs): LiteLLM {
       );
       return;
     }
-    listed = answer.models.map((facts) => litellmModel(asked, facts));
+    const next = answer.models.map((facts) => litellmModel(asked, facts));
+    if (isDeepStrictEqual(listed, next)) return;
+    listed = next;
     changed();
   }
 

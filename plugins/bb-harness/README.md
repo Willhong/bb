@@ -118,7 +118,7 @@ thread's next request goes there, and a kept key stays. The key is checked again
 entered: a key the gateway refuses (401, 403) is not kept, while a gateway
 that cannot be reached keeps it. The models are the gateway's chat models from
 `GET /models` (limits and image input from `GET /model/info`), asked for again
-when the key changes and every ten minutes; until the gateway has answered,
+when the key changes and every minute while signed in. Until the gateway has answered,
 the row offers the models it is known to route (`qwen3.8-27b`,
 `qwen3.8-flash-next-spark`, `qwen3.8-flash-next-thinkingcap-spark`,
 `qwen4-35b-a3b-mac-studio`). Requests go through chat completions

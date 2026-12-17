@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cacheLifetimeOf } from "../cache-lifetimes.js";
 import { createEchoModels } from "../echo-model.js";
 import { createAgentModels } from "../models.js";
@@ -226,6 +226,43 @@ describe("the LiteLLM (hongllm) provider", () => {
         .filter((request) => request.path === "/v1/models")
         .every((request) => request.authorization === `Bearer ${KEY}`),
     ).toBe(true);
+  });
+
+  it("updates idle pickers when gateway models change and stops on disposal", async () => {
+    const gateway = await fakeGateway();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const { signIns, provider } = signInsAt(gateway.url);
+      let changes = 0;
+      signIns.onModelsChange(() => {
+        changes += 1;
+      });
+      await signIns.flows.setKey(LITELLM_PROVIDER, KEY);
+      await until(() => changes === 1);
+      gateway.models = [{ id: "new-chat", object: "model" }];
+      await vi.advanceTimersByTimeAsync(60_000);
+      await until(() => changes === 2);
+      expect(provider.getModels().map((model) => model.id)).toEqual([
+        "new-chat",
+      ]);
+      signIns.dispose();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not notify pickers again for identical models", async () => {
+    const gateway = await fakeGateway();
+    const litellm = createLiteLLM({
+      baseUrl: gateway.url,
+      key: async () => KEY,
+    });
+    const changed = vi.fn();
+    litellm.onModelsChange(changed);
+    await litellm.refresh();
+    await litellm.refresh();
+    expect(changed).toHaveBeenCalledTimes(1);
   });
 
   it("turns away a key the gateway refuses and keeps nothing", async () => {
