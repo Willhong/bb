@@ -1,6 +1,6 @@
 ---
 name: pi-provider
-description: "Inspect BB Pi provider support for Fast mode, message editing, and context compaction."
+description: "Inspect BB Pi provider support for message forks, Fast mode, message editing, and context compaction."
 ---
 
 # Pi provider
@@ -11,6 +11,26 @@ commands. Inspect the thread first and use live command help for arguments.
 Provider confirmation determines whether the operation completed.
 
 Use the target host's provider catalog for available models and execution options.
+
+## Fork at a message
+
+Use **Fork into new thread** on an accepted user input or a finished assistant
+reply, including replies inside expanded activity. A user input opens as an
+unsent draft with its local attachments. The new session starts just before
+that input. An assistant fork keeps the selected reply and omits later activity.
+The source is unchanged.
+
+Use the message link's `msg` sequence in
+`bb thread fork <source-thread-id> --source-seq-end <seq>` or
+`sdk.threads.fork({ sourceThreadId, sourceSeqEnd })`. The CLI and SDK create
+an idle fork by default. Supply `--prompt` or SDK `input` to continue immediately.
+
+**Fork before this answer** drops that assistant entry, including its reasoning,
+while keeping preceding tool calls and results. Use the finished reply's
+message sequence in `bb thread fork <source-thread-id> --before-answer <seq>`
+or `sdk.threads.fork({ sourceThreadId, beforeAnswerSeq: seq })`. This requires
+message fork support. Do not combine it with `--source-seq-end`. For recovery,
+wait for the idle fork and inspect its history before sending the next prompt.
 
 ## Fast mode
 

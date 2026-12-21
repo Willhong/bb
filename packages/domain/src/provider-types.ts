@@ -51,6 +51,7 @@ const providerCapabilitiesSchema = z.object({
   supportsServiceTier: z.boolean(),
   supportsNativeUserQuestion: z.boolean(),
   supportsFork: z.boolean(),
+  supportsMessageFork: z.literal(true).optional(),
   supportsSessionRewind: z.boolean(),
   permissionModes: z.array(permissionModeSchema).min(1),
   modelCatalogScope: providerModelCatalogScopeSchema,

@@ -52,8 +52,10 @@ import {
   deferredTimelineContentItemId,
   isNonExpandableSummary,
   isRowExpandable,
+  promptInputToDraft,
   resolveDeferredTimelineContent,
 } from "@bb/client-core";
+import { getPromptDraftAccessor } from "@/hooks/usePromptDraftStorage";
 import { isRunningThreadRuntimeDisplayStatus } from "@bb/client-core";
 import type {
   ThreadTimelineEditMessageHandler,
@@ -171,6 +173,7 @@ import {
 
 export interface ThreadTimelineRowsProps {
   activeTurnDisplay?: ActiveTurnDisplay;
+  supportsMessageFork?: boolean;
   initialExpanded?: ReadonlySet<string>;
   onEditMessage?: ThreadTimelineEditMessageHandler;
   inlineMessageEditor?: ThreadTimelineInlineMessageEditor;
@@ -194,6 +197,7 @@ export interface ThreadTimelineRowsProps {
 }
 
 interface TimelineRendererStaticContextValue {
+  supportsMessageFork: boolean;
   getViewRows: GetTimelineViewRows;
   onEditMessage: ThreadTimelineEditMessageHandler | undefined;
   inlineMessageEditor: ThreadTimelineInlineMessageEditor | undefined;
@@ -832,13 +836,19 @@ function buildEditInput(row: TimelineUserConversationRow): PromptInput[] {
   return input;
 }
 
-function isEditableUserMessage(row: TimelineUserConversationRow): boolean {
+function canRestoreUserMessage(row: TimelineUserConversationRow): boolean {
   return (
     row.initiator === "user" &&
-    !row.turnRequest.isGrouped &&
-    row.turnRequest.kind === "message" &&
     row.turnRequest.status === "accepted" &&
     (row.attachments?.imageUrls.length ?? 0) === 0
+  );
+}
+
+function isEditableUserMessage(row: TimelineUserConversationRow): boolean {
+  return (
+    canRestoreUserMessage(row) &&
+    !row.turnRequest.isGrouped &&
+    row.turnRequest.kind === "message"
   );
 }
 
@@ -901,6 +911,16 @@ const ConversationRowContent = memo(function ConversationRowContent({
   };
   const actionTarget: MessageActionTarget = {
     message: messageReference,
+    ...(row.role === "user" && canRestoreUserMessage(row)
+      ? {
+          experimental_seedForkDraft: (fork) =>
+            getPromptDraftAccessor({
+              kind: "thread",
+              projectId: fork.projectId,
+              threadId: fork.id,
+            }).seedIfEmpty(promptInputToDraft(buildEditInput(row))),
+        }
+      : {}),
     requestEdit:
       row.role === "user" &&
       onEditMessage !== undefined &&
@@ -1087,7 +1107,8 @@ function TimelineExpandableBodyContent({
   row,
   showAssistantMessageActions,
 }: TimelineExpandableBodyProps) {
-  const { projectId, resolveImageViewSrc } = useTimelineRendererStaticContext();
+  const { projectId, resolveImageViewSrc, supportsMessageFork } =
+    useTimelineRendererStaticContext();
   const workspaceRootPath = useThreadTimelineNavigation()?.workspaceRootPath;
 
   switch (row.kind) {
@@ -1121,7 +1142,8 @@ function TimelineExpandableBodyContent({
           row={row}
           compactActivityIntents={compactActivityIntents}
           showAssistantMessageActions={
-            showAssistantMessageActions && row.status === "pending"
+            showAssistantMessageActions &&
+            (row.status === "pending" || supportsMessageFork)
           }
         />
       );
@@ -2535,6 +2557,7 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
   ]);
   const staticContextValue = useMemo<TimelineRendererStaticContextValue>(
     () => ({
+      supportsMessageFork: props.supportsMessageFork === true,
       getViewRows,
       onEditMessage: props.onEditMessage,
       inlineMessageEditor: props.inlineMessageEditor,
@@ -2550,6 +2573,7 @@ function ThreadTimelineRowsForTimelineView(props: ThreadTimelineRowsProps) {
       threadId: props.threadId,
     }),
     [
+      props.supportsMessageFork,
       getViewRows,
       props.onEditMessage,
       props.inlineMessageEditor,

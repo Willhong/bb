@@ -37,6 +37,46 @@ describe("bb thread fork command output", () => {
     });
   });
 
+  it("forwards an explicit before-answer position without a turn anchor or a prompt", async () => {
+    const post = vi.fn(async () =>
+      fixtures.makeThread({
+        id: "thread-fork",
+        originKind: "fork",
+        projectId: "proj-1",
+        providerId: "pi",
+        sourceThreadId: "thread-source",
+      }),
+    );
+    stubServerApi({ "v1.threads.fork.$post": post });
+    await runCommand(
+      ["thread", "fork", "thread-source", "--before-answer", "42"],
+      register,
+    );
+    expect(post).toHaveBeenCalledExactlyOnceWith({
+      json: {
+        sourceThreadId: "thread-source",
+        origin: "cli",
+        visibility: "visible",
+        beforeAnswerSeq: 42,
+      },
+    });
+  });
+
+  it.each([["0"], ["1.2"], ["bad"], ["20", "--source-seq-end", "21"]])(
+    "rejects invalid or conflicting before-answer anchors (%s)",
+    async (...flags) => {
+      const post = vi.fn();
+      stubServerApi({ "v1.threads.fork.$post": post });
+      await expect(
+        runCommand(
+          ["thread", "fork", "thread-source", "--before-answer", ...flags],
+          register,
+        ),
+      ).rejects.toThrow("process.exit:1");
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
   it("forwards input, seed, fork point, permissions, visibility, and environment", async () => {
     const thread = fixtures.makeThread({
       id: "thread-fork-input",

@@ -1,5 +1,6 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { piForkTarget } from "../message-fork.js";
 import { resolvePiModelSelection, type PiModelRef } from "./model-selection.js";
 import { runSettlementError } from "./run-settlement.js";
 import {
@@ -623,9 +624,7 @@ export class PiRpcSession {
         targetFile: args.targetFile,
         cwd: args.cwd,
         sessionDir: args.sessionDir,
-        ...(args.checkpointId === undefined
-          ? {}
-          : { checkpointId: args.checkpointId }),
+        ...piForkTarget(args.checkpointId),
       });
     } finally {
       session.closed = true;

@@ -76,7 +76,7 @@ Spawning:
     --image <path>                 CLI-local absolute path, file: URL, or uploaded image path
     --origin-kind <kind>           Create a fork thread
     --source-thread <id>           Source thread for a fork
-    --source-seq-end <seq>         Fork after the source turn containing this event sequence
+    --source-seq-end <seq>         Fork at a source event sequence (see Forking)
 
   Execution defaults resolve from explicit flags, live parent execution, and
   remembered project defaults. With no remembered model, bb uses the explicitly
@@ -165,7 +165,8 @@ Forking:
     --prompt <prompt>              Optional first prompt; omit for an idle fork
     --prompt-file <path>           Read the first prompt from a file; `-` reads stdin
     --lifecycle-owner-thread <id>  Archive/delete with this owner
-    --source-seq-end <seq>         Fork after the source turn containing this event sequence (tip by default)
+    --source-seq-end <seq>         Fork at a source event sequence (tip by default)
+    --before-answer <seq>          Pi only, fork just before this assistant reply
     --environment <id-or-path>     Existing environment ID or unmanaged folder path
     --new-environment <kind>       Create a fresh personal folder or managed worktree
     --base-branch <branch>         Base branch or ref for a new worktree; omit for the project default
@@ -177,11 +178,24 @@ Forking:
     --image <path>                 CLI-local absolute path, file: URL, or uploaded image path
 
   Forks clone the source provider session on the same machine and inherit the
-  source conversation in their timeline. --source-seq-end anchors the fork on
-  the completed source turn that contains that sequence: the clone and the
-  inherited timeline both end with that turn (an anchor on a user message
-  branches before it, like editing it). Without it a fork clones the session
-  tip and inherits every completed turn. Providers that can only clone a whole
+  source conversation in their timeline. On Pi, pass a message's link sequence
+  as --source-seq-end (SDK sourceSeqEnd). An assistant reply is included up to
+  that message, even inside a turn. An accepted user input branches before it,
+  including the first prompt or a steer. Use --prompt to send a replacement.
+  In the app, Fork into new thread puts the selected user input in the new
+  composer without sending it.
+
+  To discard a reply and its reasoning while keeping earlier tool results,
+  use bb thread fork <source-thread-id> --before-answer <seq>. The SDK call
+  is sdk.threads.fork({ sourceThreadId, beforeAnswerSeq: seq }). Use the
+  assistant message's msg sequence, as in bb thread log <id> --message <seq>.
+  This option requires a finished assistant message and a capable provider.
+  It cannot be combined with --source-seq-end. Unsupported targets fail.
+
+  Other event sequences and providers use the completed turn containing the
+  sequence. A user request before a turn branches at the preceding turn.
+  Without an anchor a fork clones the session tip and inherits every completed
+  turn. Providers that can only clone a whole
   session accept an anchor only on the source's latest turn. A fork reuses the
   source environment by default. Use --new-environment personal for a fresh
   personal folder or --new-environment worktree for a fresh worktree on the

@@ -4248,6 +4248,15 @@ export interface ExperimentalMessageActionItemInput<
    * being edited.
    */
   requestEdit: (() => void) | null;
+  /**
+   * Seed a new fork's empty composer with this accepted user message,
+   * including its mentions and local attachments. Does not send anything.
+   * Absent for assistant rows and messages that cannot be restored.
+   */
+  experimental_seedForkDraft?: (fork: {
+    id: string;
+    projectId: string;
+  }) => void;
   /** What `experimental_useData` last returned; undefined without it. */
   data: Data;
 }

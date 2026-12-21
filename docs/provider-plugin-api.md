@@ -97,6 +97,17 @@ bb.providers.register({
 // => { dispose(): void }
 ```
 
+Checkpoint providers can opt into message-level forks by declaring
+`experimental_messageForkCheckpoint(anchor)`. The server calls this function
+with the preceding and containing native checkpoint IDs, a zero-based index
+and count among messages of the same role, and the selected message (role,
+plus text and a position for assistant replies). It returns an opaque nonempty string for
+`thread/fork`'s `sourceProviderCheckpointId`. The bridge must branch before a
+user input. For an assistant, `at` includes the reply and `before` retains
+its parent, excluding the reply's reasoning and text. Reject a position the
+bridge cannot resolve. A missing end checkpoint means the session may still advance.
+The client discovers this through `capabilities.supportsMessageFork`.
+
 Each `model/list` entry may carry `supportedServiceTiers: [{ id, label?,
 description? }]`, the tiers that model accepts besides `default`. bb offers
 only the ids the declaration also lists, preferring the entry's label and

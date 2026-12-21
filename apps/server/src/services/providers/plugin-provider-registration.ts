@@ -208,6 +208,9 @@ export function buildPluginProviderRegistration(args: {
       supportsNativeUserQuestion,
       permissionModes: [...permissionModes],
       supportsFork: capabilities.fork !== "none",
+      ...(declaration.experimental_messageForkCheckpoint
+        ? { supportsMessageFork: true }
+        : {}),
       supportsSessionRewind: capabilities.fork === "checkpoint",
       modelCatalogScope: declaration.models.scope,
     },
@@ -246,6 +249,7 @@ export function buildPluginProviderRegistration(args: {
   return {
     info,
     serverCapabilities,
+    messageForkCheckpoint: declaration.experimental_messageForkCheckpoint,
     guidedSignIn: declaration.internal_DO_NOT_USE_guidedSignIn,
     bridgeOptions: declaration.experimental_bridgeOptions ?? {},
     extensionKinds: declaration.extensionKinds ?? {},

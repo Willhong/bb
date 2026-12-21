@@ -1420,6 +1420,7 @@ describe("@bb/sdk", () => {
 
     await sdk.threads.fork({
       sourceThreadId: "thr_source",
+      beforeAnswerSeq: 42,
       agentContextSeed: [
         {
           type: "text",
@@ -1436,6 +1437,7 @@ describe("@bb/sdk", () => {
     });
     expect(JSON.parse(queue.requests[0]?.bodyText ?? "{}")).toEqual({
       sourceThreadId: "thr_source",
+      beforeAnswerSeq: 42,
       agentContextSeed: [
         {
           type: "text",

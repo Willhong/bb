@@ -245,8 +245,9 @@
   thread, while the timeline is mounted. Read the thread
   (`experimental_useThread(threadId)`) and plugin state there and return
   only what `item` needs: every message's actions are derived again when any
-  `useData` value changes. bb's Fork returns one boolean: whether the thread
-  has an environment, is not archived and its provider supports forking. `experimental_item(input)` is pure
+  `useData` value changes. bb's Fork returns the provider's fork granularity
+  when the thread has an environment and is unarchived, or null when unavailable.
+  `experimental_item(input)` is pure
   and synchronous, called per message while rendering: return null to leave
   the message without the action, or `{ label, icon?, disabled?, run }`,
   closing over what `run` needs. `experimental_selectionItem(input)` does the
@@ -254,7 +255,7 @@
   `selection: { text, markdown }` (`markdown` is the selection's Markdown
   source, which bb's Add to chat quotes). The item input is the
   [callback context](frontend-hooks-and-ui.md#callback-context) plus
-  `{ message, composer, requestEdit, data }`; `message.threadId` is the
+  `{ message, composer, requestEdit, experimental_seedForkDraft, data }`. `message.threadId` is the
   timeline's thread.
   `experimental_placement` puts the item `"inline"` (default; an icon button
   that overflows into the "…" menu) or in the `"menu"` only.
@@ -264,7 +265,7 @@
   last), then registration order with bb's own first, as thread actions do;
   groups draw no separator. Join one of bb's groups with
   `experimental_MESSAGE_ACTION_GROUPS` (`copy`: Copy link 10, Copy 20;
-  `edit`: Edit 10; `compose`: Add to chat 10; `branch`: Fork 10). Inline
+  `edit`: Edit 10; `compose`: Add to chat 10; `branch`: Fork 10, Fork before this answer 20). Inline
   actions that do not fit join the overflow menu as one block where the row's
   first inline action sorts. `run({ invokedFrom, confirm })` gets `"button"`,
   `"menu"` or `"selection"`; call `confirm()` to show a check mark on an
@@ -279,8 +280,13 @@
   inline sent-message editor, null when bb would not offer Edit there. bb's
   Fork is `sdk.threads.fork({ sourceThreadId: message.threadId,
   sourceSeqEnd: message.sourceSeqEnd, origin: "app" })` then
-  `navigate.toThread(fork.id)`, offered on assistant messages when
-  `composer` is set and its `useData` value is true. `composer` is
+  `navigate.toThread(fork.id)` when a composer and a fork-capable provider
+  are available. Providers with `supportsMessageFork` use
+  `message.experimental_messageSeq` for the anchor. On restorable user
+  messages, `experimental_seedForkDraft?.(fork)` fills the new fork's empty
+  composer before navigation. For a finished assistant reply,
+  `beforeAnswerSeq` instead of `sourceSeqEnd` drops the reply and its reasoning.
+  `composer` is
   the message's thread composer on this surface (or the inline editor of one
   of its queued messages while open), else null; bb's Add to chat is
   `composer.replace((d) => experimental_appendQuoteToDraft(d, text,

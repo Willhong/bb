@@ -206,6 +206,7 @@
     type: "localFile";
     visibility: "agent-only";
   })[];
+  beforeAnswerSeq?: number;
   environment?: {
     environmentId: string;
     type: "reuse";

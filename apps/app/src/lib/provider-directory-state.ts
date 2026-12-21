@@ -23,12 +23,15 @@ export function useProviders(): PluginProvidersState {
   );
 }
 
-export function useProviderActiveTurnDisplay(
-  providerId: string,
-): ActiveTurnDisplay {
+export function useProviderTimelineOptions(providerId: string): {
+  activeTurnDisplay: ActiveTurnDisplay;
+  supportsMessageFork: boolean;
+} {
   const providers = useProviderDirectory().data;
-  return (
-    providers?.find((provider) => provider.id === providerId)
-      ?.activeTurnDisplay ?? DEFAULT_ACTIVE_TURN_DISPLAY
-  );
+  const provider = providers?.find((candidate) => candidate.id === providerId);
+  return {
+    activeTurnDisplay:
+      provider?.activeTurnDisplay ?? DEFAULT_ACTIVE_TURN_DISPLAY,
+    supportsMessageFork: provider?.capabilities.supportsMessageFork === true,
+  };
 }

@@ -1007,10 +1007,17 @@ async function reconcileTurnOptions(
 ): Promise<ThreadSession> {
   const turnOptions = buildPiTurnOptions(options);
   const construction = threadSession.construction;
-  const shellEnvOverrides = buildPiShellEnvOverrides(threadId, options);
-  const environmentChanged =
-    shellEnvOverrides !== undefined &&
-    !isDeepStrictEqual(shellEnvOverrides, construction.shellEnvOverrides);
+  const shellEnvOverrides = buildPiShellEnvOverrides(threadId, {
+    ...options,
+    envVars:
+      options.envVars && Object.keys(options.envVars).length > 0
+        ? options.envVars
+        : construction.shellEnvOverrides,
+  });
+  const environmentChanged = !isDeepStrictEqual(
+    shellEnvOverrides,
+    construction.shellEnvOverrides,
+  );
   const changedModelRequest =
     turnOptions.model !== undefined && turnOptions.model !== construction.model
       ? turnOptions.model
@@ -1046,7 +1053,7 @@ async function reconcileTurnOptions(
   }
   const rebuildParams: PiSessionParams = {
     ...construction,
-    ...(shellEnvOverrides === undefined ? {} : { shellEnvOverrides }),
+    shellEnvOverrides,
     ...(turnOptions.model === undefined ? {} : { model: turnOptions.model }),
     ...(turnOptions.thinkingLevel === undefined
       ? {}

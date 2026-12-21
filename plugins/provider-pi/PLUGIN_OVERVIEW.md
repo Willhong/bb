@@ -3,7 +3,8 @@ Start a thread, pick Pi, and let the Pi coding agent work in your repository fro
 ## What you get
 
 - Reasoning levels from None to Max.
-- Checkpoint forks and manual compaction.
+- Fork before an accepted user input, or before or after a finished assistant reply, even inside a turn.
+- Manual compaction.
 - Pi skills from your home directory and project, listed next to bb skills.
 - Health and install status on each host, with an install or update action.
 

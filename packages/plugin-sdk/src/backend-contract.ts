@@ -1817,6 +1817,24 @@ export interface PluginProviderDeclaration {
    */
   experimental_bridgeOptions?: Readonly<Record<string, JsonValue>>;
   /**
+   * Opt in to message-level forks. Encode a checkpoint for the provider's
+   * thread/fork bridge, before a user input or at/before an assistant reply.
+   * "before" excludes the entire assistant entry, including its reasoning.
+   * index is zero-based among root messages of this role between the two
+   * checkpoints. A null start means the beginning of the session, a null
+   * end means the turn is still open or has no stored checkpoint. The
+   * bridge must reject an unresolved position instead of cloning the tip.
+   */
+  experimental_messageForkCheckpoint?: (anchor: {
+    startCheckpointId: string | null;
+    endCheckpointId: string | null;
+    index: number;
+    count: number;
+    message:
+      | { role: "user" }
+      | { role: "assistant"; text: string; position: "at" | "before" };
+  }) => string;
+  /**
    * Whether the provider is always listed or only listed on hosts where its
    * bridge reports it installed. Defaults to `"always"`.
    */

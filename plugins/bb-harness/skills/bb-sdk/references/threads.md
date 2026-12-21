@@ -363,6 +363,7 @@ Returns: `{ id: string; projectId: string; environmentId: string | null; provide
     type: "localFile";
     visibility: "agent-only";
   })[];
+  beforeAnswerSeq?: number;
   environment?: {
     environmentId: string;
     type: "reuse";

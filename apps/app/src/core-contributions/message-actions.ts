@@ -73,15 +73,13 @@ function addToChat(
 function useForkable({ threadId }: ExperimentalMessageActionDataInput) {
   const { thread } = useThread(threadId);
   const { providers } = useProviders();
-  return (
-    thread !== null &&
-    thread.environmentId !== null &&
-    thread.archivedAt === null &&
-    providers.some(
-      (provider) =>
-        provider.id === thread.providerId && provider.capabilities.supportsFork,
-    )
+  if (!thread || thread.environmentId === null || thread.archivedAt !== null)
+    return null;
+  const provider = providers.find(
+    (candidate) => candidate.id === thread.providerId,
   );
+  if (!provider?.capabilities.supportsFork) return null;
+  return provider.capabilities.supportsMessageFork ? "message" : "turn";
 }
 
 const forksInFlight = new Set<string>();
@@ -179,39 +177,71 @@ export default definePluginApp((app) => {
             run: () => addToChat(composer, selection.markdown),
           },
   });
-  app.slots.messageAction({
-    id: "fork",
-    title: "Fork into new thread",
-    icon: "Fork",
-    experimental_placement: "menu",
-    experimental_group: GROUPS.branch,
-    experimental_order: 10,
-    experimental_useData: useForkable,
-    experimental_item: ({ message, composer, data: forkable, sdk, navigate }) =>
-      message.role !== "assistant" || composer === null || !forkable
-        ? null
-        : {
-            label: "Fork into new thread",
-            async run() {
-              const threadId = message.threadId;
-              if (forksInFlight.has(threadId)) return;
-              forksInFlight.add(threadId);
-              try {
-                const fork = await sdk.threads.fork({
-                  sourceThreadId: threadId,
-                  sourceSeqEnd: message.sourceSeqEnd,
-                  origin: "app",
-                });
-                navigate.toThread(fork.id);
-              } catch (error) {
-                experimental_showErrorToast({
-                  error,
-                  fallbackMessage: "Failed to fork thread.",
-                });
-              } finally {
-                forksInFlight.delete(threadId);
-              }
-            },
+  for (const action of [
+    { id: "fork", label: "Fork into new thread", order: 10 },
+    { id: "forkBeforeAnswer", label: "Fork before this answer", order: 20 },
+  ] as const) {
+    const beforeAnswer = action.id === "forkBeforeAnswer";
+    app.slots.messageAction({
+      id: action.id,
+      title: action.label,
+      icon: "Fork",
+      experimental_placement: "menu",
+      experimental_group: GROUPS.branch,
+      experimental_order: action.order,
+      experimental_useData: useForkable,
+      experimental_item: ({
+        message,
+        composer,
+        data: forkable,
+        sdk,
+        navigate,
+        experimental_seedForkDraft,
+      }) => {
+        if (!composer || !forkable) return null;
+        if (forkable === "message" && !message.experimental_settled)
+          return null;
+        if (
+          beforeAnswer &&
+          (forkable !== "message" || message.role !== "assistant")
+        )
+          return null;
+        if (
+          message.role === "user" &&
+          (forkable !== "message" || !experimental_seedForkDraft)
+        )
+          return null;
+        const sequence =
+          forkable === "message"
+            ? message.experimental_messageSeq
+            : message.sourceSeqEnd;
+        return {
+          label: action.label,
+          async run() {
+            const threadId = message.threadId;
+            if (forksInFlight.has(threadId)) return;
+            forksInFlight.add(threadId);
+            try {
+              const fork = await sdk.threads.fork({
+                sourceThreadId: threadId,
+                ...(beforeAnswer
+                  ? { beforeAnswerSeq: sequence }
+                  : { sourceSeqEnd: sequence }),
+                origin: "app",
+              });
+              experimental_seedForkDraft?.(fork);
+              navigate.toThread(fork.id);
+            } catch (error) {
+              experimental_showErrorToast({
+                error,
+                fallbackMessage: "Failed to fork thread.",
+              });
+            } finally {
+              forksInFlight.delete(threadId);
+            }
           },
-  });
+        };
+      },
+    });
+  }
 });
