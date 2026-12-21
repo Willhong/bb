@@ -43,6 +43,7 @@ import { collectThreadChatMessageActions } from "@/lib/plugin-message-actions";
 import { makePluginRegistrationSet } from "@/test/fixtures/plugins";
 import { makeThreadResponse } from "@/test/fixtures/thread-responses";
 import { sdk } from "@/lib/sdk";
+import { getPromptDraftAccessor } from "@/hooks/usePromptDraftStorage";
 import { PluginActionContextProvider } from "@/lib/plugin-action-context-provider";
 import { createDeferredPromise } from "@bb/test-helpers";
 import type { ThreadResponse } from "@bb/server-contract";
@@ -1412,6 +1413,158 @@ describe("ThreadTimelineRows actions", () => {
     expect(await forkOffered({}, { supportsFork: false })).toBe(false);
     expect(await forkOffered({}, { withComposer: false })).toBe(false);
   });
+
+  it("forks an accepted steer at its request and restores the input only in the new composer", async () => {
+    const thread = makeThreadResponse({ id: "thr_main", providerId: "pi" });
+    const child = makeThreadResponse({
+      id: "thr_copy",
+      projectId: thread.projectId,
+      originKind: "fork",
+      sourceThreadId: thread.id,
+    });
+    const fork = vi.spyOn(sdk.threads, "fork").mockResolvedValue(child);
+    const composer = testComposer(thread.id);
+    composer.host.setDraft({
+      ...emptyPromptDraftState(),
+      text: "still editing",
+    });
+    const draft = getPromptDraftAccessor({
+      kind: "thread",
+      projectId: child.projectId,
+      threadId: child.id,
+    });
+    draft.clear();
+    const row = conversationRow({
+      threadId: thread.id,
+      role: "user",
+      text: "Change direction.",
+      sourceSeqEnd: 19,
+      turnRequest: { isGrouped: false, kind: "steer", status: "accepted" },
+      attachments: {
+        webImages: 0,
+        localImages: 0,
+        localFiles: 1,
+        imageUrls: [],
+        localImagePaths: [],
+        localFilePaths: ["uploads/spec.md"],
+        localFileDetails: [],
+      },
+    });
+    renderWithRouter(
+      <PluginActionContextProvider>
+        <ForkableThread thread={thread} supportsMessageFork />
+        <PluginComposerHostProvider value={composer.host}>
+          <ThreadTimelineRows
+            threadId={thread.id}
+            timelineRows={[{ ...row, messageSeq: 12 }]}
+            threadRuntimeDisplayStatus="idle"
+          />
+        </PluginComposerHostProvider>
+      </PluginActionContextProvider>,
+    );
+    await act(async () => {});
+    selectMessageMenuItem("Fork into new thread");
+    await waitFor(() => expect(draft.getCurrent().text).toBe(row.text));
+    expect(fork).toHaveBeenCalledWith({
+      sourceThreadId: thread.id,
+      sourceSeqEnd: 12,
+      origin: "app",
+    });
+    expect(draft.getCurrent().attachments).toEqual([
+      { type: "localFile", path: "uploads/spec.md", name: "spec.md" },
+    ]);
+    expect(composer.draft().text).toBe("still editing");
+    draft.clear();
+  });
+
+  it.each([
+    { supportsMessageFork: false, status: "accepted" as const },
+    { supportsMessageFork: true, status: "pending" as const },
+    { supportsMessageFork: true, status: "rejected" as const },
+  ])(
+    "hides user forks for $status inputs when supportsMessageFork is $supportsMessageFork",
+    async ({ supportsMessageFork, status }) => {
+      const thread = makeThreadResponse({ id: "thr_main" });
+      renderWithRouter(
+        <PluginComposerHostProvider value={testComposer(thread.id).host}>
+          <ForkableThread
+            thread={thread}
+            supportsMessageFork={supportsMessageFork}
+          />
+          <ThreadTimelineRows
+            threadId={thread.id}
+            timelineRows={[
+              conversationRow({
+                threadId: thread.id,
+                role: "user",
+                text: "input",
+                turnRequest: { isGrouped: false, kind: "message", status },
+              }),
+            ]}
+            threadRuntimeDisplayStatus="idle"
+          />
+        </PluginComposerHostProvider>,
+      );
+      await act(async () => {});
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Message actions" }),
+      );
+      expect(
+        screen.queryByRole("menuitem", { name: "Fork into new thread" }),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    ["Fork into new thread", { sourceSeqEnd: 12 }],
+    ["Fork before this answer", { beforeAnswerSeq: 12 }],
+  ] as const)(
+    "offers %s inside an expanded completed turn",
+    async (label, anchor) => {
+      const thread = makeThreadResponse({ id: "thr_main", providerId: "pi" });
+      const fork = vi
+        .spyOn(sdk.threads, "fork")
+        .mockResolvedValue(makeThreadResponse({ id: "thr_copy" }));
+      renderWithRouter(
+        <PluginActionContextProvider>
+          <PluginComposerHostProvider value={testComposer(thread.id).host}>
+            <ForkableThread thread={thread} supportsMessageFork />
+            <ThreadTimelineRows
+              threadId={thread.id}
+              supportsMessageFork
+              initialExpanded={new Set(["history"])}
+              timelineRows={[
+                turnRow({
+                  id: "history",
+                  threadId: thread.id,
+                  children: [
+                    conversationRow({
+                      role: "assistant",
+                      threadId: thread.id,
+                      text: "Intermediate.",
+                      sourceSeqEnd: 12,
+                    }),
+                  ],
+                  sourceSeqStart: 10,
+                  sourceSeqEnd: 20,
+                }),
+              ]}
+              threadRuntimeDisplayStatus="idle"
+            />
+          </PluginComposerHostProvider>
+        </PluginActionContextProvider>,
+      );
+      await screen.findByText("Intermediate.");
+      selectMessageMenuItem(label);
+      await waitFor(() =>
+        expect(fork).toHaveBeenCalledWith({
+          sourceThreadId: thread.id,
+          ...anchor,
+          origin: "app",
+        }),
+      );
+    },
+  );
 
   it("forks through the public fork API once at a time, stays put on failure and opens the fork", async () => {
     const rejected = createDeferredPromise<ThreadResponse>();

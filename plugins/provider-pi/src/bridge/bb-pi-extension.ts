@@ -1,6 +1,7 @@
 import { PI_SERVICE_TIER_EXTENSION_SOURCE } from "../service-tier.js";
 
 export const BB_PI_EXTENSION_SOURCE = String.raw`
+import { createHash } from "node:crypto";
 import { readFileSync, renameSync } from "node:fs";
 import { connect } from "node:net";
 import { StringDecoder } from "node:string_decoder";
@@ -580,6 +581,44 @@ export default async function bbExtension(pi) {
     }
   }
 
+  function visibleAssistantText(entry) {
+    if (entry.type !== "message" || entry.message.role !== "assistant" ||
+        entry.message.stopReason === "error" || entry.message.stopReason === "aborted") return "";
+    return entry.message.content.filter((block) => block.type === "text")
+      .map((block) => block.text).join("\n").trim();
+  }
+
+  function messageForkLeaf(source, anchor) {
+    const { startCheckpointId, endCheckpointId, index, count, message } = anchor;
+    const branch = source.getBranch(endCheckpointId ?? undefined);
+    const start = startCheckpointId === null ? -1 :
+      branch.findIndex((entry) => entry.id === startCheckpointId);
+    if ((startCheckpointId !== null && start < 0) || !branch.length) {
+      throw new Error("Cannot fork: Pi session checkpoint not found");
+    }
+    const matches = branch.slice(start + 1).filter((entry) =>
+      message.role === "user"
+        ? entry.type === "message" && entry.message.role === "user"
+        : visibleAssistantText(entry).length > 0);
+    // An open turn can have advanced since bb selected the message. Count
+    // forward from its fixed start, never backward from a moving tip.
+    const selected = matches[index];
+    if (!selected || index >= count || (endCheckpointId !== null && matches.length !== count) ||
+        (message.role === "assistant" &&
+          createHash("sha256").update(visibleAssistantText(selected)).digest("hex") !== message.digest)) {
+      throw new Error("Cannot fork: Pi session does not match the selected message");
+    }
+    if (message.role === "assistant" && message.position === "at") return selected.id;
+    // The parent keeps the last tool result but excludes every content
+    // block (including thinking) of the selected assistant entry. A path
+    // with only setup entries has no file to rename; start it as a fresh
+    // session and let Pi persist it on the first send.
+    const prior = branch.slice(0, branch.indexOf(selected));
+    return prior.some((entry) => entry.type === "message" &&
+      (entry.message.role === "user" || entry.message.role === "assistant"))
+      ? selected.parentId : null;
+  }
+
   async function runBridgeRequest(message) {
     switch (message.method) {
       case "fork": {
@@ -588,18 +627,19 @@ export default async function bbExtension(pi) {
         // at an entry. Both pick their own file name; the bridge names the
         // target, so the file is moved onto it. Both read the source file
         // and write only the new one.
-        const forkedFile =
-          message.checkpointId === undefined
-            ? SessionManager.forkFrom(
-                message.sourceFile,
-                message.cwd,
-                message.sessionDir,
-              ).getSessionFile()
-            : SessionManager.open(
-                message.sourceFile,
-                message.sessionDir,
-                message.cwd,
-              ).createBranchedSession(message.checkpointId);
+        let forkedFile;
+        if (message.checkpointId === undefined && !message.messageAnchor) {
+          forkedFile = SessionManager.forkFrom(
+            message.sourceFile, message.cwd, message.sessionDir,
+          ).getSessionFile();
+        } else {
+          const source = SessionManager.open(message.sourceFile, message.sessionDir, message.cwd);
+          const leaf = message.messageAnchor
+            ? messageForkLeaf(source, message.messageAnchor)
+            : message.checkpointId;
+          if (leaf === null) return { sessionFile: null };
+          forkedFile = source.createBranchedSession(leaf);
+        }
         if (!forkedFile) {
           throw new Error("forked pi session was not persisted");
         }

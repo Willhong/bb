@@ -132,6 +132,9 @@ export async function createThreadForkFromRequest(
     },
     {
       forkSourceEnvironmentId: sourceEnvironment.id,
+      ...(request.beforeAnswerSeq === undefined
+        ? {}
+        : { beforeAnswerSeq: request.beforeAnswerSeq }),
       ...(isSeedOnlyIdleFork ? { providerInput: [] } : {}),
     },
   );

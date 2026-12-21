@@ -1,4 +1,6 @@
 import {
+  appendStoredThreadEventInTransaction,
+  getStoredForkMessagePosition,
   getLatestThreadSequence,
   copyStoredThreadEventsInTransaction,
   findLastCompletedRootStoredTurn,
@@ -8,12 +10,19 @@ import {
   listStoredEventRowMetadata,
   listStoredEventRows,
   listStoredTurnCompletedRowsByTurnIds,
+  listStoredTurnInputAcceptedRowsByClientRequestIds,
   type StoredEventRow,
   type StoredEventRowMetadata,
   clearThreadForkHistoryCopyMark,
   isThreadCopyingForkHistory,
 } from "@bb/db";
-import type { Thread, ThreadEvent, ThreadEventType } from "@bb/domain";
+import {
+  turnScope,
+  type Thread,
+  type ThreadEvent,
+  type ThreadEventType,
+} from "@bb/domain";
+import type { ProviderRegistration } from "../providers/provider-registry.js";
 import type { AppDeps } from "../../types.js";
 import { ApiError } from "../../errors.js";
 import { parseStoredEvent } from "./thread-data.js";
@@ -21,10 +30,16 @@ import { parseStoredTurnRequestEvent } from "./thread-events.js";
 import { resolveTurnProviderCheckpointId } from "./thread-edit-message.js";
 import type { ThreadForkDescriptor } from "./thread-startup-store.js";
 
+interface ForkHistory {
+  historyEndSequence: number;
+  afterSequence?: number;
+  partialTurnId?: string;
+  sourceThreadId: string;
+}
+
 export interface ThreadForkPoint {
   descriptor: ThreadForkDescriptor;
-  historyEndSequence: number | null;
-  sourceThreadId: string;
+  history: ForkHistory | null;
 }
 
 function forkPointUnavailable(message: string): never {
@@ -94,10 +109,180 @@ function resolveCheckpointForkDescriptor(args: {
   };
 }
 
+type MessageForkCheckpoint = NonNullable<
+  ProviderRegistration["messageForkCheckpoint"]
+>;
+
+function readForkMessage(
+  deps: Pick<AppDeps, "db">,
+  threadId: string,
+  sequence: number,
+  position: "before" | "at",
+): {
+  row: StoredEventRow;
+  message: Parameters<MessageForkCheckpoint>[0]["message"];
+} | null {
+  const [row] = listStoredEventRows(deps.db, {
+    threadId,
+    afterSequence: sequence - 1,
+    beforeSequence: sequence + 1,
+    types: ["client/turn/requested", "turn/input/accepted", "item/completed"],
+  });
+  if (!row) return null;
+  if (position === "before" && row.type !== "item/completed") return null;
+  if (row.type === "client/turn/requested") {
+    const request = parseStoredTurnRequestEvent(row);
+    const accepted = listStoredTurnInputAcceptedRowsByClientRequestIds(
+      deps.db,
+      {
+        threadId,
+        afterSequence: sequence,
+        clientRequestIds: [request.requestId],
+      },
+    );
+    if (accepted.length !== 1 || !accepted[0]) {
+      forkPointTurnIncomplete(
+        "Cannot fork from a message without a unique accepted input",
+      );
+    }
+    return { row: accepted[0], message: { role: "user" } };
+  }
+  if (row.type === "turn/input/accepted") {
+    return { row, message: { role: "user" } };
+  }
+  if (row.itemKind !== null && row.itemKind !== "agentMessage") return null;
+  const event = parseStoredEvent(row);
+  if (event.type !== "item/completed" || event.item.type !== "agentMessage") {
+    return null;
+  }
+  return {
+    row,
+    message: { role: "assistant", text: event.item.text, position },
+  };
+}
+
+function resolveMessageForkPoint(
+  deps: Pick<AppDeps, "db">,
+  args: { sourceThread: Thread; sourceSeqEnd: number; beforeAnswer: boolean },
+  checkpoint: MessageForkCheckpoint,
+): ThreadForkPoint | null {
+  const { sourceThread } = args;
+  const threadId = sourceThread.id;
+  const selected = readForkMessage(
+    deps,
+    threadId,
+    args.sourceSeqEnd,
+    args.beforeAnswer ? "before" : "at",
+  );
+  if (!selected) return null;
+  const { row, message } = selected;
+  const turn = findLastRootStoredTurnStarted(deps.db, {
+    threadId,
+    atOrBeforeSequence: row.sequence,
+  });
+  if (
+    turn === null ||
+    turn.turnId !== row.turnId ||
+    row.parentToolCallId !== null
+  ) {
+    forkPointUnavailable("Cannot fork: the message is outside a root turn");
+  }
+  const completion = readTurnCompletion(deps, {
+    threadId,
+    turnId: turn.turnId,
+  });
+
+  const inherited =
+    row.providerThreadId === null && sourceThread.originKind === "fork";
+  const session = inherited
+    ? getStoredProviderSession(deps.db, threadId)
+    : null;
+  const sourceProviderThreadId =
+    session?.kind === "owned" ? session.providerThreadId : row.providerThreadId;
+  if (
+    !sourceProviderThreadId ||
+    (!inherited &&
+      completion &&
+      completion.event.providerThreadId !== sourceProviderThreadId)
+  ) {
+    forkPointUnavailable(
+      "Cannot fork: the message has no matching provider session",
+    );
+  }
+  const claim = classifyStoredProviderThreadClaim(deps.db, {
+    threadId,
+    providerThreadId: sourceProviderThreadId,
+  });
+  if (claim === "foreign" || claim === "ambiguous") {
+    forkPointUnavailable(
+      "Cannot fork: the message's provider session belongs to another thread or is ambiguous",
+    );
+  }
+  const { previousStepSequence, contextBoundary, ...position } =
+    getStoredForkMessagePosition(deps.db, {
+      threadId,
+      role: message.role,
+      turnStartSequence: turn.sequence,
+      sequence: row.sequence,
+      throughSequence: completion?.sequence ?? row.sequence,
+    });
+  if (position.index >= position.count) {
+    forkPointUnavailable("Cannot fork: message position not found");
+  }
+  const sourceProviderCheckpointId = checkpoint({
+    endCheckpointId: completion?.event.providerCheckpointId ?? null,
+    ...position,
+    message,
+  });
+  if (
+    typeof sourceProviderCheckpointId !== "string" ||
+    !sourceProviderCheckpointId.trim()
+  ) {
+    forkPointUnavailable(
+      "Cannot fork: the provider returned an invalid message checkpoint",
+    );
+  }
+  const beforeTurn = message.role === "user" && previousStepSequence === null;
+  let historyEndSequence = row.sequence;
+  if (args.beforeAnswer) {
+    if (previousStepSequence === null) {
+      forkPointUnavailable(
+        "Cannot fork: no earlier input or tool result for this answer",
+      );
+    }
+    historyEndSequence = previousStepSequence;
+  } else if (message.role === "user") {
+    historyEndSequence = (beforeTurn ? turn.sequence : row.sequence) - 1;
+  }
+  return {
+    descriptor: { sourceProviderThreadId, sourceProviderCheckpointId },
+    history: {
+      sourceThreadId: threadId,
+      afterSequence: contextBoundary,
+      historyEndSequence,
+      ...(beforeTurn ? {} : { partialTurnId: turn.turnId }),
+    },
+  };
+}
+
 function resolveAnchoredForkPoint(
   deps: Pick<AppDeps, "db" | "providerRegistry">,
-  args: { sourceSeqEnd: number; sourceThread: Thread },
+  args: { sourceSeqEnd: number; sourceThread: Thread; beforeAnswer: boolean },
 ): ThreadForkPoint {
+  const checkpoint = deps.providerRegistry.get(
+    args.sourceThread.providerId,
+  )?.messageForkCheckpoint;
+  if (checkpoint) {
+    const point = resolveMessageForkPoint(deps, args, checkpoint);
+    if (point) return point;
+  }
+  if (args.beforeAnswer) {
+    forkPointUnavailable(
+      checkpoint
+        ? "Cannot fork: beforeAnswerSeq must identify a completed root assistant message"
+        : "This provider does not support forking before an assistant reply",
+    );
+  }
   const anchor = findLastRootStoredTurnStarted(deps.db, {
     atOrBeforeSequence: args.sourceSeqEnd,
     threadId: args.sourceThread.id,
@@ -139,6 +324,10 @@ function resolveAnchoredForkPoint(
     threadId: args.sourceThread.id,
   });
   const anchorIsTip = latestRootTurn?.turnId === anchor.turnId;
+  const history = {
+    historyEndSequence: completion.sequence,
+    sourceThreadId: args.sourceThread.id,
+  };
   if (
     !deps.providerRegistry.supportsSessionRewind(args.sourceThread.providerId)
   ) {
@@ -151,8 +340,7 @@ function resolveAnchoredForkPoint(
       descriptor: {
         sourceProviderThreadId: completion.event.providerThreadId,
       },
-      historyEndSequence: completion.sequence,
-      sourceThreadId: args.sourceThread.id,
+      history,
     };
   }
   const descriptor = resolveCheckpointForkDescriptor({
@@ -165,20 +353,22 @@ function resolveAnchoredForkPoint(
       `Cannot fork at sequence ${args.sourceSeqEnd}: the turn containing it recorded no provider checkpoint`,
     );
   }
-  return {
-    descriptor,
-    historyEndSequence: completion.sequence,
-    sourceThreadId: args.sourceThread.id,
-  };
+  return { descriptor, history };
 }
 
 export function resolveThreadForkPoint(
   deps: Pick<AppDeps, "db" | "providerRegistry">,
-  args: { sourceSeqEnd: number | undefined; sourceThread: Thread },
+  args: {
+    sourceSeqEnd: number | undefined;
+    beforeAnswerSeq: number | undefined;
+    sourceThread: Thread;
+  },
 ): ThreadForkPoint | null {
-  if (args.sourceSeqEnd !== undefined) {
+  const sourceSeqEnd = args.beforeAnswerSeq ?? args.sourceSeqEnd;
+  if (sourceSeqEnd !== undefined) {
     return resolveAnchoredForkPoint(deps, {
-      sourceSeqEnd: args.sourceSeqEnd,
+      sourceSeqEnd,
+      beforeAnswer: args.beforeAnswerSeq !== undefined,
       sourceThread: args.sourceThread,
     });
   }
@@ -207,8 +397,13 @@ export function resolveThreadForkPoint(
   });
   const tip: ThreadForkPoint = {
     descriptor: { sourceProviderThreadId },
-    historyEndSequence: lastCompletedTurn?.completedSequence ?? null,
-    sourceThreadId: args.sourceThread.id,
+    history:
+      lastCompletedTurn === null
+        ? null
+        : {
+            historyEndSequence: lastCompletedTurn.completedSequence,
+            sourceThreadId: args.sourceThread.id,
+          },
   };
   if (
     lastCompletedTurn === null ||
@@ -288,10 +483,10 @@ async function listForkSourceRowsInPages<TRow extends { sequence: number }>(
 
 async function selectInheritedForkEventRows(
   deps: Pick<AppDeps, "db">,
-  args: { historyEndSequence: number; sourceThreadId: string },
+  args: ForkHistory,
 ): Promise<StoredEventRowMetadata[]> {
   const page = (afterSequence: number) => ({
-    afterSequence,
+    afterSequence: Math.max(afterSequence, args.afterSequence ?? 0),
     beforeSequence: args.historyEndSequence + 1,
     limit: FORK_HISTORY_SELECTION_PAGE_ROWS,
     threadId: args.sourceThreadId,
@@ -303,6 +498,7 @@ async function selectInheritedForkEventRows(
     }),
   );
   const completedTurnIds = new Set<string>();
+  if (args.partialTurnId) completedTurnIds.add(args.partialTurnId);
   for (const row of rows) {
     if (row.type === "turn/completed" && row.turnId !== null) {
       completedTurnIds.add(row.turnId);
@@ -347,18 +543,14 @@ function yieldToEventLoop(): Promise<void> {
 
 export async function copyForkSourceHistory(
   deps: Pick<AppDeps, "db" | "hub">,
-  args: {
+  args: ForkHistory & {
     fork: Pick<Thread, "environmentId" | "id">;
-    historyEndSequence: number;
-    sourceThreadId: string;
   },
 ): Promise<void> {
-  const rows = (
-    await selectInheritedForkEventRows(deps, {
-      historyEndSequence: args.historyEndSequence,
-      sourceThreadId: args.sourceThreadId,
-    })
-  ).map((row) => ({ ...row, providerThreadId: null }));
+  const rows = (await selectInheritedForkEventRows(deps, args)).map((row) => ({
+    ...row,
+    providerThreadId: null,
+  }));
   if (rows.length === 0) {
     clearThreadForkHistoryCopyMark(deps.db, args.fork.id);
     return;
@@ -400,16 +592,28 @@ export async function copyForkSourceHistory(
           performance.now() - sliceStartedAt < FORK_HISTORY_COPY_SLICE_MS
         );
         if (copied === rows.length) {
+          if (args.partialTurnId) {
+            appendStoredThreadEventInTransaction(tx, {
+              createdAt: rows.at(-1)!.createdAt,
+              threadId: args.fork.id,
+              environmentId: args.fork.environmentId,
+              scope: turnScope(args.partialTurnId),
+              type: "turn/completed",
+              data: { providerThreadId: null, status: "completed" },
+            });
+          }
           clearThreadForkHistoryCopyMark(tx, args.fork.id);
         }
       },
       { behavior: "immediate" },
     );
   }
+  const eventTypes = new Set(rows.map((row) => row.type));
+  if (args.partialTurnId) eventTypes.add("turn/completed");
   deps.hub.notifyThread(args.fork.id, ["events-appended"], {
     timelineSequence: getLatestThreadSequence(deps.db, {
       threadId: args.fork.id,
     }),
-    eventTypes: [...new Set(rows.map((row) => row.type))],
+    eventTypes: [...eventTypes],
   });
 }

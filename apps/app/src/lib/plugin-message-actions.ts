@@ -27,10 +27,10 @@ const NO_MESSAGE_ACTION_DATA: MessageActionData = new Map();
 
 export const MessageActionDataContext = createContext(NO_MESSAGE_ACTION_DATA);
 
-export interface MessageActionTarget {
-  message: ThreadChatMessageReference;
-  requestEdit: (() => void) | null;
-}
+export type MessageActionTarget = Pick<
+  ExperimentalMessageActionItemInput<unknown>,
+  "message" | "requestEdit" | "experimental_seedForkDraft"
+>;
 
 export interface MessageActionSelection {
   text: string;
@@ -239,8 +239,7 @@ export function buildMessageActions({
         target.message.threadId,
         composerHost,
       ),
-      message: target.message,
-      requestEdit: target.requestEdit,
+      ...target,
       data: collected.data,
       ...(selection === undefined ? {} : { selection }),
     });

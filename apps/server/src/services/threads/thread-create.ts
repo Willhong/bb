@@ -98,6 +98,7 @@ interface CreateProvisioningThreadArgs {
 }
 
 interface ResolveForkPointArgs {
+  beforeAnswerSeq: number | undefined;
   originKind: ThreadOriginKind | null;
   providerId: string;
   sourceSeqEnd: number | undefined;
@@ -181,6 +182,7 @@ function resolveForkPoint(
     return null;
   }
   return resolveThreadForkPoint(deps, {
+    beforeAnswerSeq: args.beforeAnswerSeq,
     sourceSeqEnd: args.sourceSeqEnd,
     sourceThread: args.sourceThread,
   });
@@ -556,21 +558,15 @@ async function createPendingThreadAndAttemptFirstDispatch(
   );
   if (placementHostId !== null)
     requireEnvironmentPlacementHost(deps, placementHostId);
-  const historyEndSequence =
-    args.fork !== null &&
-    args.fork.historyEndSequence !== null &&
-    args.request.visibility === "visible"
-      ? args.fork.historyEndSequence
-      : null;
+  const history =
+    args.request.visibility === "visible" ? args.fork?.history : null;
   const thread = createThreadRecord(deps, {
     request: args.request,
     environmentId: args.environmentId,
     startupContext: JSON.stringify({
       kind: "pending",
       ...startContext,
-      ...(historyEndSequence === null
-        ? {}
-        : { historyCopy: FORK_HISTORY_COPY_MARK }),
+      ...(history ? { historyCopy: FORK_HISTORY_COPY_MARK } : {}),
     }),
   });
   let execution: Awaited<ReturnType<typeof buildExecutionOptions>>;
@@ -579,12 +575,8 @@ async function createPendingThreadAndAttemptFirstDispatch(
       thread,
       selections: args.request.sessionOptions ?? {},
     });
-    if (args.fork !== null && historyEndSequence !== null) {
-      await copyForkSourceHistory(deps, {
-        fork: thread,
-        historyEndSequence,
-        sourceThreadId: args.fork.sourceThreadId,
-      });
+    if (history) {
+      await copyForkSourceHistory(deps, { fork: thread, ...history });
     }
     const executionPlanArgs = {
       ...(args.defaultModel !== null
@@ -675,6 +667,7 @@ export async function createThreadFromRequest(
   deps: ThreadCreateDeps,
   rawRequestInput: ThreadCreateServiceRequestInput,
   options: {
+    beforeAnswerSeq?: number;
     providerInput?: ThreadCreateServiceRequestInput["input"];
     forkSourceEnvironmentId?: string;
   } = {},
@@ -942,6 +935,7 @@ export async function createThreadFromRequest(
   );
 
   const fork = resolveForkPoint(deps, {
+    beforeAnswerSeq: options.beforeAnswerSeq,
     originKind: request.originKind ?? null,
     providerId: request.providerId,
     sourceSeqEnd: request.sourceSeqEnd,

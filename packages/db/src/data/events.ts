@@ -293,6 +293,7 @@ export type AppendStoredThreadEventArgs<
   TType extends ThreadEventType = ThreadEventType,
 > = {
   [TEventType in TType]: {
+    createdAt?: number;
     data: StoredThreadEventDataForType<TEventType>;
     environmentId?: string | null;
     providerThreadId?: string | null;
@@ -1234,7 +1235,7 @@ export function appendStoredThreadEventsInTransaction(
     insertStoredEventRow(db, {
       attachmentOwnership: "required",
       conflict: "error",
-      createdAt: now,
+      createdAt: args.createdAt ?? now,
       writtenAt: now,
       data: JSON.stringify(args.data),
       environmentId: args.environmentId ?? null,
@@ -3329,6 +3330,93 @@ export function findLastCompletedRootStoredTurn(
         turnId: row.turnId,
       }
     : null;
+}
+
+export function getStoredForkMessagePosition(
+  db: DbQueryConnection,
+  args: {
+    threadId: string;
+    role: "user" | "assistant";
+    turnStartSequence: number;
+    sequence: number;
+    throughSequence: number;
+  },
+): {
+  startCheckpointId: string | null;
+  index: number;
+  count: number;
+  previousStepSequence: number | null;
+  contextBoundary: number;
+} {
+  const cleared =
+    getLatestCompletedThreadContextClearSequence(db, {
+      threadId: args.threadId,
+      atOrBeforeSequence: args.turnStartSequence,
+    }) ?? 0;
+  const started = alias(events, "started");
+  const checkpoint = sql<string>`json_extract(${events.data}, '$.providerCheckpointId')`;
+  const previous = db
+    .select({ sequence: sql<number>`${events.sequence}`, checkpoint })
+    .from(sql`${events} INDEXED BY events_thread_type_sequence_idx`)
+    .innerJoin(
+      started,
+      and(
+        eq(started.threadId, events.threadId),
+        eq(started.turnId, events.turnId),
+        eq(started.type, "turn/started"),
+        isNull(started.parentToolCallId),
+      ),
+    )
+    .where(
+      and(
+        eq(events.threadId, args.threadId),
+        eq(events.type, "turn/completed"),
+        gt(events.sequence, cleared),
+        lt(events.sequence, args.turnStartSequence),
+        isNotNull(checkpoint),
+      ),
+    )
+    .orderBy(desc(events.sequence))
+    .limit(1)
+    .get();
+  const itemKind = sql`coalesce(${events.itemKind}, json_extract(${events.data}, '$.item.type'))`;
+  const matchingRole =
+    args.role === "user"
+      ? eq(events.type, "turn/input/accepted")
+      : sql`${events.type} = 'item/completed' AND ${itemKind} = 'agentMessage'`;
+  const position = db
+    .select({
+      index: sql<number>`count(*) FILTER (WHERE ${matchingRole} AND ${events.sequence} < ${args.sequence})`,
+      count: sql<number>`count(*) FILTER (WHERE ${matchingRole})`,
+      previousStepSequence: sql<number | null>`max(${events.sequence}) FILTER (
+        WHERE ${events.sequence} > ${args.turnStartSequence}
+          AND ${events.sequence} < ${args.sequence}
+          AND (${events.type} != 'item/completed' OR ${itemKind} != 'reasoning')
+      )`,
+    })
+    .from(events)
+    .where(
+      and(
+        eq(events.threadId, args.threadId),
+        gt(events.sequence, previous?.sequence ?? cleared),
+        lte(events.sequence, args.throughSequence),
+        isNull(events.parentToolCallId),
+        inArray(events.type, [
+          "turn/input/accepted",
+          "item/completed",
+          "thread/compacted",
+        ]),
+        isNotNestedTurnUsageEvent,
+      ),
+    )
+    .get()!;
+  return {
+    contextBoundary: cleared,
+    startCheckpointId: previous?.checkpoint ?? null,
+    index: position.index,
+    count: position.count,
+    previousStepSequence: position.previousStepSequence,
+  };
 }
 
 export function findLastRootStoredTurnStarted(

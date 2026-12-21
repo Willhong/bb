@@ -11,6 +11,7 @@ import type {
 import { parseExtensionKind } from "@bb/domain";
 import type {
   experimental_PluginProviderPlacement as PluginProviderPlacement,
+  PluginProviderDeclaration,
   PluginProviderExtensionKindDeclaration,
   PluginProviderOptionsContext,
 } from "@get-bb/plugin-sdk";
@@ -39,6 +40,7 @@ export type ProviderExtensionKindSchemas = Readonly<
 
 export interface ProviderRegistration {
   info: ProviderInfo;
+  messageForkCheckpoint?: PluginProviderDeclaration["experimental_messageForkCheckpoint"];
   serverCapabilities: ProviderServerCapabilities;
   guidedSignIn: boolean;
   bridgeOptions: Readonly<Record<string, JsonValue>>;

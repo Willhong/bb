@@ -1,9 +1,11 @@
 import type { PluginProviderDeclaration } from "@get-bb/plugin-sdk";
 import { PI_NATIVE_ROOTS_DECLARATION } from "./native-roots.js";
+import { piMessageForkCheckpoint } from "./message-fork.js";
 
 export function piProviderDeclaration(): PluginProviderDeclaration {
   return {
     id: "pi",
+    experimental_messageForkCheckpoint: piMessageForkCheckpoint,
     displayName: "Pi",
     icon: "./icons/pi.svg",
     strings: {

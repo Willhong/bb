@@ -401,7 +401,7 @@ export function registerSpawnCommand(
     .option("--source-thread <id>", "Source thread for a fork")
     .option(
       "--source-seq-end <seq>",
-      "Fork after the source turn containing this event sequence",
+      "Fork at this event sequence (Pi: before a user message or through an assistant reply, otherwise at the turn boundary)",
     )
     .action(
       action(async (opts: ThreadSpawnCommandOptions) => {

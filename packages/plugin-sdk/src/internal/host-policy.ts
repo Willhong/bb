@@ -1394,6 +1394,7 @@ const MOVED_PROVIDER_CAPABILITY_FIELDS: Readonly<Record<string, string>> =
 const READ_EXPERIMENTAL_PROVIDER_DECLARATION_FIELDS: ReadonlySet<string> =
   new Set([
     "experimental_bridgeOptions",
+    "experimental_messageForkCheckpoint",
     "experimental_visibility",
     "experimental_placement",
     "experimental_activeTurnDisplay",
@@ -1707,6 +1708,16 @@ export function validatePluginProviderDeclaration(
     );
   }
   const deriveProviderOptions = declaration.deriveProviderOptions;
+  const messageForkCheckpoint = declaration.experimental_messageForkCheckpoint;
+  if (
+    messageForkCheckpoint !== undefined &&
+    (typeof messageForkCheckpoint !== "function" ||
+      capabilities.fork !== "checkpoint")
+  ) {
+    throw new Error(
+      `provider "${id}" experimental_messageForkCheckpoint requires a function and checkpoint forks`,
+    );
+  }
   if (
     deriveProviderOptions !== undefined &&
     typeof deriveProviderOptions !== "function"
@@ -1723,6 +1734,9 @@ export function validatePluginProviderDeclaration(
     ...(bridgeOptions === undefined
       ? {}
       : { experimental_bridgeOptions: bridgeOptions }),
+    ...(messageForkCheckpoint === undefined
+      ? {}
+      : { experimental_messageForkCheckpoint: messageForkCheckpoint }),
     experimental_visibility: visibility,
     experimental_placement: placement,
     ...(serverBridge === undefined

@@ -310,6 +310,7 @@ describe("first-party provider plugins", () => {
             supportsNativeUserQuestion: false,
             permissionModes: ["full"],
             supportsFork: true,
+            supportsMessageFork: true,
             supportsSessionRewind: true,
             modelCatalogScope: "workspace",
           },

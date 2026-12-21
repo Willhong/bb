@@ -49,6 +49,7 @@ export interface HostConnectionNotice {
 export interface ThreadTimelineSurfaceProps {
   activeThinking: ActiveThinking | null;
   activeTurnDisplay?: ActiveTurnDisplay;
+  supportsMessageFork?: boolean;
   contextBoundarySeq: number | null;
   hasOlderTimelineRows?: boolean;
   hostConnectionNotice?: HostConnectionNotice | null;
@@ -142,6 +143,7 @@ function useTimelineRowsWithPendingStop({
 export function ThreadTimelineSurface({
   activeThinking,
   activeTurnDisplay,
+  supportsMessageFork,
   contextBoundarySeq,
   hasOlderTimelineRows = false,
   hostConnectionNotice,
@@ -267,6 +269,7 @@ export function ThreadTimelineSurface({
         ) : timelineRowsWithPendingStop.length > 0 ? (
           <ThreadTimelineRows
             activeTurnDisplay={activeTurnDisplay}
+            supportsMessageFork={supportsMessageFork}
             onEditMessage={onEditMessage}
             inlineMessageEditor={inlineMessageEditor}
             instanceMessageActions={instanceMessageActions}

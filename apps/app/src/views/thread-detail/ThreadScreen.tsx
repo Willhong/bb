@@ -47,7 +47,7 @@ import { ThreadTimelinePanelLoadingSkeleton } from "@/components/thread/timeline
 import { PluginThreadRail } from "@/components/plugin/PluginThreadRail";
 import { collectConversationRows } from "@/lib/conversation-outline";
 import { TimelineViewportProvider } from "@/lib/timeline-viewport";
-import { useProviderActiveTurnDisplay } from "@/lib/provider-directory-state";
+import { useProviderTimelineOptions } from "@/lib/provider-directory-state";
 import { TimelineViewportScrollSource } from "@/lib/timeline-viewport-scroll-source";
 import {
   ThreadContextCard,
@@ -581,7 +581,9 @@ export function ThreadScreen({
     enabled: timelineEnabled,
     threadId: thread.id,
   });
-  const activeTurnDisplay = useProviderActiveTurnDisplay(thread.providerId);
+  const { activeTurnDisplay, supportsMessageFork } = useProviderTimelineOptions(
+    thread.providerId,
+  );
   const transcriptCenteredMinWidth =
     useThreadContextCardTranscriptCenteredMinWidth();
   const pendingInteractionsQuery = useThreadPendingInteractions(thread.id);
@@ -648,6 +650,7 @@ export function ThreadScreen({
         <ThreadTimelineSurface
           activeThinking={timeline.activeThinking}
           activeTurnDisplay={activeTurnDisplay}
+          supportsMessageFork={supportsMessageFork}
           contextBoundarySeq={timeline.contextBoundarySeq}
           hasOlderTimelineRows={timeline.hasOlderTimelineRows}
           hostConnectionNotice={buildHostConnectionNotice(

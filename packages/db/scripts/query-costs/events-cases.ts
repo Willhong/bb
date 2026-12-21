@@ -46,6 +46,7 @@ import {
   getLatestThreadErrorEventRow,
   getLatestTokenUsageRow,
   getStoredConversationOutlineProjectionState,
+  getStoredForkMessagePosition,
   findStoredItemTurnIdInRange,
   getStoredItemTreeSequenceRange,
   getStoredProviderSession,
@@ -1160,6 +1161,23 @@ export const EVENTS_COST_CASES: readonly QueryCostCase[] = [
     name: `${EVENTS}#findLastCompletedRootStoredTurn`,
     run: (db, fixture) =>
       findLastCompletedRootStoredTurn(db, { threadId: fixture.threadId }),
+  },
+  {
+    name: `${EVENTS}#getStoredForkMessagePosition`,
+    growsWith: {
+      turnSize:
+        "Counts message events between the surrounding checkpoints of the selected turn",
+    },
+    run: (db, fixture) => {
+      const turn = lastTurn(fixture);
+      return getStoredForkMessagePosition(db, {
+        threadId: fixture.threadId,
+        role: "assistant",
+        turnStartSequence: turn.requestSequence + 1,
+        sequence: turn.completedSequence - 1,
+        throughSequence: turn.completedSequence,
+      });
+    },
   },
   {
     name: `${EVENTS}#findLastRootStoredTurnStarted`,

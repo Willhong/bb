@@ -30,6 +30,10 @@ const DECLARATION_CHANGES: {
   experimental_bridgeOptions: () => ({
     experimental_bridgeOptions: { mode: "fast" },
   }),
+  experimental_messageForkCheckpoint: (value) => ({
+    capabilities: { ...value.capabilities, fork: "checkpoint" },
+    experimental_messageForkCheckpoint: ({ index }) => `message-${index}`,
+  }),
   experimental_visibility: () => ({
     experimental_visibility: "installed",
     maintenance: { health: true, usage: false, installation: false },

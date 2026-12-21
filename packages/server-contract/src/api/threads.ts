@@ -239,6 +239,7 @@ const agentOnlyPromptInputSchema = promptInputSchema.and(
 export const forkThreadRequestSchema = z
   .object({
     sourceThreadId: z.string().min(1),
+    beforeAnswerSeq: z.number().int().positive().optional(),
     sourceSeqEnd: z.number().int().nonnegative().optional(),
     input: z.array(promptInputSchema).min(1).optional(),
     agentContextSeed: z.array(agentOnlyPromptInputSchema).min(1).optional(),
@@ -253,6 +254,16 @@ export const forkThreadRequestSchema = z
   })
   .strict()
   .superRefine((value, ctx) => {
+    if (
+      value.beforeAnswerSeq !== undefined &&
+      value.sourceSeqEnd !== undefined
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Choose either beforeAnswerSeq or sourceSeqEnd",
+        path: ["beforeAnswerSeq"],
+      });
+    }
     if (value.origin === "plugin" && value.originPluginId === undefined) {
       ctx.addIssue({
         code: "custom",

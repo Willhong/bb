@@ -23,6 +23,7 @@ import {
 interface ThreadForkCommandOptions extends PromptAttachmentOptions {
   agentContextSeed?: string;
   baseBranch?: string;
+  beforeAnswer?: string;
   environment?: string;
   json?: boolean;
   newEnvironment?: string;
@@ -42,6 +43,14 @@ function parseSourceSeqEnd(value: string | undefined): number | undefined {
     throw new Error("--source-seq-end must be a non-negative integer.");
   }
   return parsed;
+}
+
+function parseBeforeAnswer(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) {
+    throw new Error("--before-answer must be a positive message sequence.");
+  }
+  return Number(value);
 }
 
 async function resolveForkSourceHostId(
@@ -92,7 +101,11 @@ export function registerForkCommand(
     )
     .option(
       "--source-seq-end <seq>",
-      "Fork after the source turn containing this event sequence",
+      "Fork at this event sequence (Pi: before a user message or through an assistant reply, otherwise at the turn boundary)",
+    )
+    .option(
+      "--before-answer <seq>",
+      "Fork before this assistant message and its reasoning, keeping earlier tool results (Pi only)",
     )
     .option(
       "--environment <id-or-path>",
@@ -131,6 +144,12 @@ export function registerForkCommand(
             inlineLabel: "--prompt <prompt>",
           });
           const sourceSeqEnd = parseSourceSeqEnd(opts.sourceSeqEnd);
+          const beforeAnswerSeq = parseBeforeAnswer(opts.beforeAnswer);
+          if (sourceSeqEnd !== undefined && beforeAnswerSeq !== undefined) {
+            throw new Error(
+              "Choose either --before-answer or --source-seq-end.",
+            );
+          }
           const permissionMode = parsePermissionMode(opts.permissionMode);
           const visibility =
             opts.visibility === undefined
@@ -190,6 +209,7 @@ export function registerForkCommand(
               ...(environment === undefined ? {} : { environment }),
               ...(input.length === 0 ? {} : { input }),
               ...(sourceSeqEnd === undefined ? {} : { sourceSeqEnd }),
+              ...(beforeAnswerSeq === undefined ? {} : { beforeAnswerSeq }),
               ...(opts.title === undefined ? {} : { title: opts.title }),
               ...(permissionMode === undefined ? {} : { permissionMode }),
               ...(visibility === undefined ? {} : { visibility }),

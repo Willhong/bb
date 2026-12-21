@@ -26,6 +26,19 @@ function declaration(
 }
 
 describe("provider declaration target-state fields", () => {
+  it("only accepts message fork encoders on checkpoint providers", () => {
+    const encode = () => "message-checkpoint";
+    const plugin = declaration({ experimental_messageForkCheckpoint: encode });
+    expect(() => validatePluginProviderDeclaration(plugin)).toThrow(
+      /checkpoint forks/,
+    );
+    const normalized = validatePluginProviderDeclaration({
+      ...plugin,
+      capabilities: { ...plugin.capabilities, fork: "checkpoint" },
+    });
+    expect(normalized.experimental_messageForkCheckpoint).toBe(encode);
+  });
+
   it("carries strings, option descriptors and extension kinds through validation", () => {
     const goalSchema = z.object({ objective: z.string() });
     const normalized = validatePluginProviderDeclaration(

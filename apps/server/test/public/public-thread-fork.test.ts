@@ -18,6 +18,7 @@ import {
 } from "@bb/db";
 import {
   PERSONAL_PROJECT_ID,
+  THREAD_CONTEXT_CLEAR_OPERATION,
   encodeClientTurnRequestIdNumber,
   threadScope,
   turnRequestEventDataSchema,
@@ -1454,6 +1455,7 @@ function seedHistoryUserRequest(
     sequence: number;
     text: string;
     threadId: string;
+    steerTurnId?: string;
   },
 ): void {
   seedEvent(harness.deps, {
@@ -1466,7 +1468,9 @@ function seedHistoryUserRequest(
       direction: "outbound",
       requestId: args.requestId,
       input: [{ type: "text", text: args.text }],
-      target: { kind: "new-turn" },
+      target: args.steerTurnId
+        ? { kind: "steer", expectedTurnId: args.steerTurnId }
+        : { kind: "new-turn" },
       execution: {
         model: "gpt-5",
         serviceTier: "default",
@@ -1784,6 +1788,406 @@ describe("fork branch point and inherited history", () => {
         "Reply only with ok.",
         "ok",
       ]);
+    });
+  });
+
+  it("forks a Pi user input before its accepted turn, even for the first prompt", async () => {
+    await withTestHarness(async (harness) => {
+      const { sourceThread } = seedConversationForkSource(harness, {
+        providerId: "pi",
+      });
+      for (const { sequence, texts, startCheckpointId, endCheckpointId } of [
+        {
+          sequence: 2,
+          texts: [],
+          startCheckpointId: null,
+          endCheckpointId: "checkpoint-after-turn-1",
+        },
+        {
+          sequence: 6,
+          texts: ["Reply only with ok.", "ok"],
+          startCheckpointId: "checkpoint-after-turn-1",
+          endCheckpointId: "checkpoint-after-turn-2",
+        },
+      ]) {
+        const response = await postFork(harness, {
+          sourceThreadId: sourceThread.id,
+          sourceSeqEnd: sequence,
+        });
+        expect(response.status).toBe(201);
+        const fork = threadResponseSchema.parse(await readJson(response));
+        const start = await waitForForkStart(harness, fork.id);
+        const encode =
+          harness.deps.providerRegistry.get("pi")?.messageForkCheckpoint;
+        expect(encode).toBeDefined();
+        expect(start.fork).toEqual({
+          sourceProviderThreadId: HISTORY_PROVIDER_THREAD_ID,
+          sourceProviderCheckpointId: encode!({
+            message: { role: "user" },
+            startCheckpointId,
+            endCheckpointId,
+            index: 0,
+            count: 1,
+          }),
+        });
+        expect(start.input).toEqual([]);
+        expect(await readConversationTexts(harness, fork.id)).toEqual(texts);
+      }
+    });
+  });
+
+  it("uses only the new Pi session after clearing context and forks inherited messages in the copy", async () => {
+    await withTestHarness(async (harness) => {
+      const { sourceThread, environment } = seedConversationForkSource(
+        harness,
+        { providerId: "pi", runningThirdTurn: false },
+      );
+      const base = {
+        threadId: sourceThread.id,
+        environmentId: environment.id,
+        providerThreadId: "fresh-session",
+      };
+      seedEvent(harness.deps, {
+        threadId: sourceThread.id,
+        sequence: 12,
+        type: "system/operation",
+        scope: threadScope(),
+        data: {
+          operation: THREAD_CONTEXT_CLEAR_OPERATION,
+          operationId: "clear",
+          status: "completed",
+          message: "Fresh context",
+        },
+      });
+      seedThreadRuntimeState(harness.deps, {
+        ...base,
+        sequenceStart: 13,
+        inputText: "Fresh question",
+      });
+      seedTurnStarted(harness.deps, { ...base, sequence: 15, turnId: "fresh" });
+      seedEvent(harness.deps, {
+        ...base,
+        sequence: 16,
+        type: "turn/input/accepted",
+        scope: turnScope("fresh"),
+        data: {
+          providerThreadId: base.providerThreadId,
+          clientRequestId: encodeClientTurnRequestIdNumber({ value: 13 }),
+        },
+      });
+      seedEvent(harness.deps, {
+        ...base,
+        sequence: 17,
+        type: "item/completed",
+        scope: turnScope("fresh"),
+        createdAt: 5000,
+        data: {
+          providerThreadId: base.providerThreadId,
+          item: {
+            type: "agentMessage",
+            id: "fresh-message",
+            text: "Fresh reply",
+          },
+        },
+      });
+      const encode =
+        harness.deps.providerRegistry.get("pi")!.messageForkCheckpoint!;
+      const expected = encode({
+        message: { role: "assistant", position: "at", text: "Fresh reply" },
+        index: 0,
+        count: 1,
+        startCheckpointId: null,
+        endCheckpointId: null,
+      });
+      const response = await postFork(harness, {
+        sourceThreadId: sourceThread.id,
+        sourceSeqEnd: 17,
+      });
+      expect(response.status).toBe(201);
+      const fork = threadResponseSchema.parse(await readJson(response));
+      const queued = await waitForQueuedCommand(
+        harness,
+        ({ command }) =>
+          command.type === "thread.start" && command.threadId === fork.id,
+      );
+      expect(queued.command).toMatchObject({
+        fork: {
+          sourceProviderThreadId: base.providerThreadId,
+          sourceProviderCheckpointId: expected,
+        },
+      });
+      expect(await readConversationTexts(harness, fork.id)).toEqual([
+        "Fresh question",
+        "Fresh reply",
+      ]);
+      const rows = listEvents(harness.db, { threadId: fork.id });
+      expect(rows.find((row) => row.type === "turn/completed")?.createdAt).toBe(
+        5000,
+      );
+      await reportQueuedCommandSuccess(harness, queued, {
+        providerThreadId: "copy-session",
+      });
+      const nested = await postFork(harness, {
+        sourceThreadId: fork.id,
+        sourceSeqEnd: rows.find((row) => row.type === "item/completed")!
+          .sequence,
+      });
+      expect(nested.status).toBe(201);
+      const copy = threadResponseSchema.parse(await readJson(nested));
+      expect((await waitForForkStart(harness, copy.id)).fork).toEqual({
+        sourceProviderThreadId: "copy-session",
+        sourceProviderCheckpointId: expected,
+      });
+    });
+  });
+
+  it("keeps only the selected Pi reply or the prefix before a steer, including during a run", async () => {
+    await withTestHarness(async (harness) => {
+      const { sourceThread, environment } = seedConversationForkSource(
+        harness,
+        { providerId: "pi" },
+      );
+      const base = {
+        threadId: sourceThread.id,
+        environmentId: environment.id,
+        providerThreadId: HISTORY_PROVIDER_THREAD_ID,
+        scope: turnScope("turn-3"),
+      };
+      const reply = (sequence: number, text: string) =>
+        seedEvent(harness.deps, {
+          ...base,
+          sequence,
+          type: "item/completed",
+          data: {
+            providerThreadId: HISTORY_PROVIDER_THREAD_ID,
+            item: { type: "agentMessage", id: `msg-${sequence}`, text },
+          },
+        });
+      reply(15, "early");
+      const forkAt = async (sourceSeqEnd: number) => {
+        const response = await postFork(harness, {
+          sourceThreadId: sourceThread.id,
+          sourceSeqEnd,
+        });
+        expect(response.status).toBe(201);
+        const fork = threadResponseSchema.parse(await readJson(response));
+        const start = await waitForForkStart(harness, fork.id);
+        const events = listEvents(harness.db, { threadId: fork.id });
+        expect(
+          events.filter((event) => event.type === "turn/completed"),
+        ).toHaveLength(3);
+        const prefixEnd = events.find(
+          (event) =>
+            event.type === "turn/completed" && event.turnId === "turn-3",
+        );
+        expect(JSON.parse(prefixEnd!.data)).toEqual({
+          providerThreadId: null,
+          status: "completed",
+        });
+        expect(await readConversationTexts(harness, fork.id)).toEqual([
+          "Reply only with ok.",
+          "ok",
+          "Reply only with the word second.",
+          "second",
+          "Reply only with the word third.",
+          "early",
+        ]);
+        return start.fork;
+      };
+      const encode =
+        harness.deps.providerRegistry.get("pi")!.messageForkCheckpoint!;
+      const position = {
+        startCheckpointId: "checkpoint-after-turn-2",
+        index: 0,
+        count: 1,
+        message: {
+          role: "assistant" as const,
+          position: "at" as const,
+          text: "early",
+        },
+      };
+      expect((await forkAt(15))?.sourceProviderCheckpointId).toBe(
+        encode({ ...position, endCheckpointId: null }),
+      );
+      const requestId = encodeClientTurnRequestIdNumber({ value: 4 });
+      seedHistoryUserRequest(harness, {
+        ...base,
+        sequence: 16,
+        text: "steer",
+        requestId,
+        steerTurnId: "turn-3",
+      });
+      const pending = await postFork(harness, {
+        sourceThreadId: sourceThread.id,
+        sourceSeqEnd: 16,
+      });
+      expect(pending.status).toBe(400);
+      seedEvent(harness.deps, {
+        ...base,
+        sequence: 17,
+        type: "turn/input/accepted",
+        data: {
+          providerThreadId: HISTORY_PROVIDER_THREAD_ID,
+          clientRequestId: requestId,
+        },
+      });
+      reply(18, "late");
+      const endCheckpointId = "checkpoint-after-turn-3";
+      seedEvent(harness.deps, {
+        ...base,
+        sequence: 19,
+        type: "turn/completed",
+        data: {
+          providerThreadId: HISTORY_PROVIDER_THREAD_ID,
+          status: "completed",
+          providerCheckpointId: endCheckpointId,
+        },
+      });
+      expect((await forkAt(15))?.sourceProviderCheckpointId).toBe(
+        encode({ ...position, count: 2, endCheckpointId }),
+      );
+      expect((await forkAt(16))?.sourceProviderCheckpointId).toBe(
+        encode({
+          ...position,
+          index: 1,
+          count: 2,
+          message: { role: "user" },
+          endCheckpointId,
+        }),
+      );
+      expect(
+        listEvents(harness.db, { threadId: sourceThread.id }).at(-1)?.sequence,
+      ).toBe(19);
+    });
+  });
+
+  it("forks before the whole assistant response, retaining earlier reasoning and tool results", async () => {
+    await withTestHarness(async (harness) => {
+      const { sourceThread, environment } = seedConversationForkSource(
+        harness,
+        { providerId: "pi" },
+      );
+      const base = {
+        threadId: sourceThread.id,
+        environmentId: environment.id,
+        scope: turnScope("turn-3"),
+        providerThreadId: HISTORY_PROVIDER_THREAD_ID,
+      };
+      const item = (sequence: number, value: Record<string, unknown>) =>
+        seedEvent(harness.deps, {
+          ...base,
+          sequence,
+          type: "item/completed",
+          data: {
+            providerThreadId: HISTORY_PROVIDER_THREAD_ID,
+            item: { id: "entry-" + sequence, ...value },
+          },
+        });
+      item(15, { type: "reasoning", content: ["earlier plan"], summary: [] });
+      item(16, {
+        type: "toolCall",
+        tool: "read",
+        status: "completed",
+        result: "last good result",
+      });
+      seedEvent(harness.deps, {
+        ...base,
+        sequence: 17,
+        type: "item/reasoning/textDelta",
+        data: {
+          providerThreadId: HISTORY_PROVIDER_THREAD_ID,
+          itemId: "entry-18",
+          delta: "unwanted thought",
+        },
+      });
+      item(18, {
+        type: "reasoning",
+        content: ["unwanted thought"],
+        summary: [],
+      });
+      item(19, {
+        type: "reasoning",
+        content: [],
+        summary: ["unwanted summary"],
+      });
+      item(20, { type: "agentMessage", text: "unwanted answer" });
+      seedEvent(harness.deps, {
+        ...base,
+        sequence: 21,
+        type: "turn/completed",
+        data: {
+          providerThreadId: HISTORY_PROVIDER_THREAD_ID,
+          providerCheckpointId: "answer-leaf",
+          status: "completed",
+        },
+      });
+      const sourceThreadId = sourceThread.id;
+      for (const beforeAnswerSeq of [12, 16, 17, 18, 21, 99]) {
+        const invalid = await postFork(harness, {
+          sourceThreadId,
+          beforeAnswerSeq,
+        });
+        expect(invalid.status).toBe(400);
+      }
+      const conflicting = await postFork(harness, {
+        sourceThreadId,
+        beforeAnswerSeq: 20,
+        sourceSeqEnd: 20,
+      });
+      expect(conflicting.status).toBe(400);
+      expect(listQueuedCommands(harness, "thread.start")).toHaveLength(0);
+      const response = await postFork(harness, {
+        sourceThreadId,
+        beforeAnswerSeq: 20,
+      });
+      expect(response.status).toBe(201);
+      const fork = threadResponseSchema.parse(await readJson(response));
+      const start = await waitForForkStart(harness, fork.id);
+      const encode =
+        harness.deps.providerRegistry.get("pi")!.messageForkCheckpoint!;
+      expect(start.fork?.sourceProviderCheckpointId).toBe(
+        encode({
+          startCheckpointId: "checkpoint-after-turn-2",
+          endCheckpointId: "answer-leaf",
+          index: 0,
+          count: 1,
+          message: {
+            role: "assistant",
+            position: "before",
+            text: "unwanted answer",
+          },
+        }),
+      );
+      expect(start.input).toEqual([]);
+      const copied = listEvents(harness.db, { threadId: fork.id });
+      const serialized = copied.map((row) => row.data).join("\n");
+      expect(serialized).toContain("earlier plan");
+      expect(serialized).toContain("last good result");
+      expect(serialized).not.toContain("unwanted");
+      expect(serialized).not.toContain("answer-leaf");
+      expect((await readConversationTexts(harness, fork.id)).at(-1)).toBe(
+        "Reply only with the word third.",
+      );
+      expect(
+        listEvents(harness.db, { threadId: sourceThreadId }).at(-1)?.sequence,
+      ).toBe(21);
+    });
+  });
+
+  it("refuses before-answer requests on turn-only providers, including their last reply", async () => {
+    await withTestHarness(async (harness) => {
+      const { sourceThread } = seedConversationForkSource(harness, {
+        runningThirdTurn: false,
+      });
+      const response = await postFork(harness, {
+        sourceThreadId: sourceThread.id,
+        beforeAnswerSeq: 10,
+      });
+      expect(response.status).toBe(400);
+      expect(await readJson(response)).toMatchObject({
+        code: "fork_source_session_unavailable",
+      });
+      expect(listQueuedCommands(harness, "thread.start")).toHaveLength(0);
     });
   });
 

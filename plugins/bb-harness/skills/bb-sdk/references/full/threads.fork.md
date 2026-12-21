@@ -72,6 +72,7 @@ The whole shape of its arguments.
     type: "localFile";
     visibility: "agent-only";
   })[];
+  beforeAnswerSeq?: number;
   environment?: {
     environmentId: string;
     type: "reuse";
@@ -264,6 +265,7 @@ The whole shape of its arguments.
     type: "localFile";
     visibility: "agent-only";
   })[];
+  beforeAnswerSeq?: number;
   environment?: {
     environmentId: string;
     type: "reuse";
