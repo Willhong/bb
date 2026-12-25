@@ -1396,7 +1396,12 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
         normalizedEvent.type === "turn/completed" &&
         normalizedEvent.scope.kind === "turn"
       ) {
-        toolCalls.cancelThread(targetThreadId, normalizedEvent.scope.turnId);
+        const backgroundAgentsKeepWorking =
+          normalizedEvent.status === "completed" &&
+          backgroundWorkState.hasOpenThreadWork(targetThreadId);
+        if (!backgroundAgentsKeepWorking) {
+          toolCalls.endTurn(targetThreadId, normalizedEvent.scope.turnId);
+        }
       }
       turnState.observe(normalizedEvent);
       backgroundWorkState.observe(normalizedEvent);

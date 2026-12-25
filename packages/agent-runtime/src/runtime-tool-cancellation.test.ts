@@ -40,11 +40,36 @@ describe("runtime tool cancellation ownership", () => {
       requestId: 3,
       threadId: "thread-b",
     })!;
-    calls.cancelThread("thread-a", "turn-a");
+    calls.endTurn("thread-a", "turn-a");
     expect(old.signal.aborted).toBe(true);
     expect(next.signal.aborted).toBe(false);
     calls.cancelThread("thread-a");
     expect(next.signal.aborted).toBe(true);
     expect(sibling.signal.aborted).toBe(false);
+  });
+
+  it("reports an ended turn once and stays silent when the request is discarded", () => {
+    const calls = new RuntimeProviderRequests();
+    const answered: string[] = [];
+    const start = (requestId: string) =>
+      calls.start("process", { ...request, requestId }, () =>
+        answered.push(requestId),
+      )!;
+
+    start("ended");
+    calls.endTurn("thread-a", "turn-a");
+    calls.endTurn("thread-a", "turn-a");
+    calls.cancelThread("thread-a");
+
+    calls.finish("process", "returned", start("returned"));
+    calls.endTurn("thread-a", "turn-a");
+
+    start("withdrawn");
+    calls.cancel("process", "withdrawn");
+    start("stopped");
+    calls.cancelThread("thread-a");
+    calls.endTurn("thread-a", "turn-a");
+
+    expect(answered).toEqual(["ended"]);
   });
 });

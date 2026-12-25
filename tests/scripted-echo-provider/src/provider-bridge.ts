@@ -177,6 +177,7 @@ interface Session {
 
 type PendingReply =
   | { kind: "tool"; threadId: string; toolName: string; delayMs: number }
+  | { kind: "backgroundTool"; threadId: string; toolName: string }
   | { kind: "question"; threadId: string; delayMs: number }
   | {
       kind: "approval";
@@ -257,6 +258,8 @@ interface TurnPlan {
   responseText: string;
   toolName: string | null;
   toolTurnResolved: boolean;
+  backgroundToolName: string | null;
+  interruptTurn: boolean;
   holdTurn: boolean;
   failure: { text: string; beforeTurn: boolean } | null;
   recoverKind: ProviderRecoveryHint["kind"] | null;
@@ -285,6 +288,9 @@ function parseTurnPlan(inputText: string): TurnPlan {
   const toolMatch =
     unresolvedToolMatch ??
     /(?:^|\s)call_tool:([^\s]+)(?:\s|$)/u.exec(inputText);
+  const backgroundToolMatch = /(?:^|\s)background_tool:([^\s]+)(?:\s|$)/u.exec(
+    inputText,
+  );
   const approvalKind =
     APPROVAL_KINDS.find((kind) => kind === approvalMatch?.[1]) ?? null;
   const approvalAfterSteerMatch =
@@ -321,6 +327,8 @@ function parseTurnPlan(inputText: string): TurnPlan {
       inputText.length > 0 ? `Response to: ${inputText}` : "Response complete",
     toolName: toolMatch?.[1] ?? null,
     toolTurnResolved: unresolvedToolMatch === null,
+    backgroundToolName: backgroundToolMatch?.[1] ?? null,
+    interruptTurn: /(?:^|\s)interrupt_turn(?:\s|$)/u.test(inputText),
     holdTurn: holdMatch !== null,
     stream:
       streamMatch?.[1] === undefined || streamMatch[2] === undefined
@@ -562,12 +570,13 @@ function scheduleCompletion(
   responseText: string,
   delayMs: number,
   recoverKind: ProviderRecoveryHint["kind"] | null = null,
+  status: "completed" | "interrupted" = "completed",
 ): void {
   if (session.activeTurn === null) {
     return;
   }
   session.activeTurn.timer = setTimeout(() => {
-    completeTurn(session, "completed", responseText);
+    completeTurn(session, status, responseText);
     emitRecoveryHint(session.threadId, recoverKind);
   }, delayMs);
 }
@@ -698,6 +707,21 @@ function beginTurn(args: {
   if (plan.settleBackgroundTasks) {
     settleBackgroundTasks(session);
   }
+  if (plan.backgroundToolName !== null) {
+    const requestId = sendRequest(BRIDGE_INBOUND_REQUEST_METHODS.toolCall, {
+      providerThreadId: session.providerThreadId,
+      threadId: session.threadId,
+      turnId: null,
+      callId: `background-call-${session.turnCount}`,
+      tool: plan.backgroundToolName,
+      arguments: {},
+    });
+    pendingReplies.set(requestId, {
+      kind: "backgroundTool",
+      threadId: session.threadId,
+      toolName: plan.backgroundToolName,
+    });
+  }
 
   if (plan.holdTurn || plan.approvalAfterSteerKind !== null) {
     emitRecoveryHint(session.threadId, plan.recoverKind);
@@ -780,6 +804,7 @@ function beginTurn(args: {
     plan.responseText,
     plan.delayMs,
     plan.recoverKind,
+    plan.interruptTurn ? "interrupted" : "completed",
   );
 }
 
@@ -834,6 +859,12 @@ function handleResponse(
     return true;
   }
   const parsedError = jsonRpcErrorSchema.safeParse(error);
+  if (pending.kind === "backgroundTool") {
+    logProcessStep(
+      `background_tool/${parsedError.success ? "error" : "result"}:${pending.toolName}:${parsedError.success ? parsedError.data.message : JSON.stringify(result)}`,
+    );
+    return true;
+  }
   if (parsedError.success) {
     const turn = session.activeTurn;
     if (turn !== null) {

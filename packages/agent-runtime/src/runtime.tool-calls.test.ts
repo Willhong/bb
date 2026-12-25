@@ -16,6 +16,7 @@ import {
 import { promptTextInput } from "./test/prompt-input.js";
 import {
   createScriptedEchoLaunch,
+  createScriptedEchoProcessLog,
   createScriptedEchoRuntime,
   fullRuntimeOptions,
   waitForRuntimeState,
@@ -99,6 +100,103 @@ describe("createAgentRuntime tool calls", () => {
       await runtime.shutdown();
     }
   });
+
+  async function runBackgroundToolCall(prompt: string) {
+    const events: ThreadEvent[] = [];
+    const processLog = createScriptedEchoProcessLog();
+    const calls: {
+      finish: (result: ToolCallResponse) => void;
+      signal: AbortSignal | undefined;
+    }[] = [];
+    const runtime = createScriptedEchoRuntime({
+      runtime: {
+        workspacePath: tmpDir,
+        env: processLog.env,
+        onEvent: (event) => events.push(event),
+        onToolCall: (_request, signal) =>
+          new Promise((resolve, reject) => {
+            calls.push({ finish: resolve, signal });
+            signal?.addEventListener("abort", () => reject(signal.reason));
+          }),
+      },
+    });
+    await runtime.startThread({
+      environmentId: "env-1",
+      threadId: "t1",
+      projectId: "p1",
+      providerId: "fake",
+      options: fullRuntimeOptions,
+    });
+    await runtime.runTurn({
+      additionalDirectories: [],
+      additionalWorkspaceWriteRoots: [],
+      clientRequestId: "creq_222222223z",
+      threadId: "t1",
+      input: [promptTextInput({ text: prompt })],
+      options: fullRuntimeOptions,
+    });
+    return {
+      calls,
+      events,
+      replies: () =>
+        processLog.read().filter((step) => step.startsWith("background_tool/")),
+      runtime,
+    };
+  }
+
+  it("delivers the result of a background agent's tool call after the turn completes", async () => {
+    const { calls, events, replies, runtime } = await runBackgroundToolCall(
+      "bg_task background_tool:lookup delay:50",
+    );
+    try {
+      await waitForThreadTurnCompleted({
+        events,
+        providerId: "fake",
+        runtime,
+        threadId: "t1",
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.signal?.aborted).toBe(false);
+      calls[0]!.finish({
+        success: true,
+        contentItems: [{ type: "inputText", text: "late result" }],
+      });
+      await vi.waitFor(() =>
+        expect(replies()).toEqual([
+          expect.stringMatching(
+            /^background_tool\/result:lookup:.*late result/,
+          ),
+        ]),
+      );
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it.each([
+    ["completes with no background work", "background_tool:lookup delay:50"],
+    [
+      "is interrupted",
+      "bg_task background_tool:lookup interrupt_turn delay:50",
+    ],
+  ])(
+    "answers a pending tool call with an error when its turn %s",
+    async (_label, prompt) => {
+      const { calls, replies, runtime } = await runBackgroundToolCall(prompt);
+      try {
+        await vi.waitFor(() =>
+          expect(replies()).toEqual([
+            expect.stringMatching(
+              /^background_tool\/error:lookup:.*may already have taken effect/,
+            ),
+          ]),
+        );
+        expect(calls[0]?.signal?.aborted).toBe(true);
+      } finally {
+        await runtime.shutdown();
+      }
+    },
+  );
 
   it("routes provider-scoped tool calls through onToolCall and sends response back", async () => {
     const toolCalls: Array<{
@@ -223,6 +321,71 @@ describe("createAgentRuntime tool calls", () => {
 
     expect(toolCalls).toEqual([{ turnId, tool: "my_test_tool" }]);
     await runtime.shutdown();
+  });
+
+  it("answers once when a tool returns after its turn ended, and never after a stop", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+    const write = vi.spyOn(child.stdin, "write");
+    const toolCalls = new RuntimeProviderRequests();
+    const finish: ((response: ToolCallResponse) => void)[] = [];
+    const callTool = (id: number) => {
+      const rawRequest = {
+        jsonrpc: "2.0",
+        id,
+        method: "item/tool/call",
+        params: {
+          providerThreadId: "prov-1",
+          turnId: "turn-1",
+          callId: `call-${id}`,
+          tool: "my_test_tool",
+          arguments: {},
+        },
+      } satisfies JsonRpcMessage;
+      handleRuntimeProviderRequest({
+        interactiveRequests: new RuntimeProviderRequests(),
+        toolCalls,
+        getActiveTurnId: () => "turn-1",
+        getThreadExecutionOptions: () => undefined,
+        onStderr: undefined,
+        onInteractiveRequest: undefined,
+        onToolCall: () => new Promise((resolve) => finish.push(resolve)),
+        parsedId: id,
+        parsedMethod: rawRequest.method,
+        providerProcess: {
+          adapter: createBridgeAdapter(),
+          child,
+          interactiveRequestScope: "scope-1",
+        },
+        rawRequest,
+        resolveThreadId: () => "t1",
+      });
+    };
+
+    try {
+      callTool(1);
+      await vi.waitFor(() => expect(finish).toHaveLength(1));
+      toolCalls.endTurn("t1", "turn-1");
+      callTool(2);
+      await vi.waitFor(() => expect(finish).toHaveLength(2));
+      toolCalls.cancelThread("t1");
+      for (const resolve of finish) {
+        resolve({ success: true, contentItems: [] });
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(
+        write.mock.calls.map(([line]) => JSON.parse(String(line)) as unknown),
+      ).toEqual([
+        expect.objectContaining({
+          id: 1,
+          error: expect.objectContaining({
+            message: expect.stringContaining("my_test_tool"),
+          }),
+        }),
+      ]);
+    } finally {
+      child.kill();
+    }
   });
 
   it("drops unresolved provider tool calls when no active turn is known", async () => {
