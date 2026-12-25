@@ -26,22 +26,23 @@ interface RuntimeProviderRequestOwner {
   turnId: string;
 }
 
+interface PendingRuntimeProviderRequest {
+  controller: AbortController;
+  onTurnEnded: (() => void) | undefined;
+  threadId: string;
+  turnId: string;
+}
+
 export class RuntimeProviderRequests {
   private readonly pending = new Map<
     string,
-    Map<
-      string | number,
-      {
-        controller: AbortController;
-        threadId: string;
-        turnId: string;
-      }
-    >
+    Map<string | number, PendingRuntimeProviderRequest>
   >();
 
   start(
     scope: string,
     request: RuntimeProviderRequestOwner,
+    onTurnEnded?: () => void,
   ): AbortController | null {
     let calls = this.pending.get(scope);
     if (!calls) {
@@ -52,6 +53,7 @@ export class RuntimeProviderRequests {
     const controller = new AbortController();
     calls.set(request.requestId, {
       controller,
+      onTurnEnded,
       threadId: request.threadId,
       turnId: request.turnId,
     });
@@ -77,14 +79,20 @@ export class RuntimeProviderRequests {
     return true;
   }
 
-  cancelThread(threadId: string, turnId?: string): void {
+  cancelThread(threadId: string): void {
     for (const [scope, calls] of this.pending) {
       for (const [requestId, call] of calls) {
-        if (
-          call.threadId === threadId &&
-          (turnId === undefined || call.turnId === turnId)
-        ) {
+        if (call.threadId === threadId) this.cancel(scope, requestId);
+      }
+    }
+  }
+
+  endTurn(threadId: string, turnId: string): void {
+    for (const [scope, calls] of this.pending) {
+      for (const [requestId, call] of calls) {
+        if (call.threadId === threadId && call.turnId === turnId) {
           this.cancel(scope, requestId);
+          call.onTurnEnded?.();
         }
       }
     }
@@ -220,7 +228,13 @@ function handleToolCallProviderRequest(
       : {}),
   };
   const scope = args.providerProcess.interactiveRequestScope;
-  const controller = args.toolCalls.start(scope, scopedToolCallReq);
+  const controller = args.toolCalls.start(scope, scopedToolCallReq, () =>
+    sendJsonRpcError({
+      child: args.providerProcess.child,
+      id: args.parsedId,
+      message: `bb cancelled tool call "${scopedToolCallReq.tool}" because its turn ended before the tool returned. The call may already have taken effect; check before repeating it.`,
+    }),
+  );
   if (!controller) return true;
   void Promise.resolve()
     .then(() => {
